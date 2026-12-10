@@ -36,7 +36,7 @@ interface IRouter {
     ) external returns (uint256[] memory);
 }
 
-interface IUniFactory {
+interface ISwapFactory {
     function getPair(address, address) external view returns (address);
 }
 
@@ -121,7 +121,7 @@ contract DeployFanbaseTest is Test, DeployFanbase {
             address(d.timelock), address(d.config), address(d.poolFactory),
             d.erc20Staking, d.erc721Staking, d.erc1155Staking,
             d.competitiveReward, d.friendlyReward,
-            d.niftyswapFactory, d.uniswapFactory, d.uniswapRouter
+            d.niftyswapFactory, d.swapFactory, d.swapRouter
         ];
         for (uint256 i; i < all.length; ++i) {
             assertGt(all[i].code.length, 0);
@@ -132,7 +132,7 @@ contract DeployFanbaseTest is Test, DeployFanbase {
     function test_checkCatchesDeployerRight() public {
         // a deployment where the deployer still controls the swap fee must fail the check
         vm.prank(address(d.timelock));
-        IUniswapV2FactoryAdmin(d.uniswapFactory).setFeeToSetter(deployer);
+        IFanbaseV2FactoryAdmin(d.swapFactory).setFeeToSetter(deployer);
         vm.expectRevert(bytes("swap fee setter"));
         this.check(d, p, deployer);
     }
@@ -212,8 +212,8 @@ contract DeployFanbaseTest is Test, DeployFanbase {
         d.config.setAddressUint96(SPEND_FEE_KEY, deployer, 1e18);
         vm.expectRevert(bytes("oc1"));
         d.config.transferOwnership(deployer);
-        vm.expectRevert(bytes("UniswapV2: FORBIDDEN"));
-        IUniswapV2FactoryAdmin(d.uniswapFactory).setFeeTo(deployer);
+        vm.expectRevert(bytes("FanbaseV2: FORBIDDEN"));
+        IFanbaseV2FactoryAdmin(d.swapFactory).setFeeTo(deployer);
         vm.stopPrank();
     }
 
@@ -265,22 +265,22 @@ contract DeployFanbaseTest is Test, DeployFanbase {
         other.transfer(user, 1_000_000e18);
 
         vm.startPrank(user);
-        wfnb.approve(d.uniswapRouter, type(uint256).max);
-        other.approve(d.uniswapRouter, type(uint256).max);
+        wfnb.approve(d.swapRouter, type(uint256).max);
+        other.approve(d.swapRouter, type(uint256).max);
         // the router derives the pair address from the hard-coded hash;
         // adding liquidity only works if it matches the pair our factory creates
-        IRouter(d.uniswapRouter).addLiquidity(
+        IRouter(d.swapRouter).addLiquidity(
             address(wfnb), address(other), 100_000e18, 100_000e18, 0, 0, user, block.timestamp
         );
         address[] memory path = new address[](2);
         path[0] = address(wfnb);
         path[1] = address(other);
         for (uint256 i; i < 5; ++i) {
-            IRouter(d.uniswapRouter).swapExactTokensForTokens(10_000e18, 0, path, user, block.timestamp);
+            IRouter(d.swapRouter).swapExactTokensForTokens(10_000e18, 0, path, user, block.timestamp);
         }
-        address pair = IUniFactory(d.uniswapFactory).getPair(address(wfnb), address(other));
+        address pair = ISwapFactory(d.swapFactory).getPair(address(wfnb), address(other));
         // the protocol fee is minted on the next liquidity change
-        IRouter(d.uniswapRouter).addLiquidity(
+        IRouter(d.swapRouter).addLiquidity(
             address(wfnb), address(other), 1e18, 1e18, 0, 0, user, block.timestamp
         );
         vm.stopPrank();

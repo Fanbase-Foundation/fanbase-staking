@@ -17,14 +17,14 @@ interface INiftyswapFactory20Admin {
     function getOwner() external view returns (address);
 }
 
-interface IUniswapV2FactoryAdmin {
+interface IFanbaseV2FactoryAdmin {
     function feeTo() external view returns (address);
     function feeToSetter() external view returns (address);
     function setFeeTo(address) external;
     function setFeeToSetter(address) external;
 }
 
-interface IUniswapV2RouterInfo {
+interface IFanbaseV2RouterInfo {
     function factory() external view returns (address);
     function WETH() external view returns (address);
 }
@@ -71,19 +71,19 @@ contract DeployFanbase is Script {
     uint96 public constant POOL_SPEND_FEE = 0.2e18; // 20% of vested WFNB spent as GYSR
     bytes32 public constant SPEND_FEE_KEY = keccak256("gysr.core.pool.spend.fee");
 
-    // Uniswap V2 pair init code hash hard-coded in UniswapV2Library.pairFor
+    // pair init code hash hard-coded in FanbaseV2Library.pairFor (fanbase-swap)
     bytes32 public constant PAIR_INIT_CODE_HASH =
-        0x96e8ac4277198ff8b6f785478aa9a39f403cb768dd02cbee326c3e7da348845f;
+        0x5fa74f34962a418c2cee0a022e7e7f080c3ad9db5bb8d674c342c5fb8ea4b2f9;
 
     // artifacts of the sibling repos
     string public constant NIFTYSWAP_FACTORY =
         "../fanbase-nft-swap/foundry_artifacts/NiftyswapFactory20.sol/NiftyswapFactory20.json";
-    string public constant UNISWAP_FACTORY =
-        "../fanbase-swap/core/out/UniswapV2Factory.sol/UniswapV2Factory.json";
-    string public constant UNISWAP_PAIR =
-        "../fanbase-swap/core/out/UniswapV2Pair.sol/UniswapV2Pair.json";
-    string public constant UNISWAP_ROUTER =
-        "../fanbase-swap/periphery/out/UniswapV2Router02.sol/UniswapV2Router02.json";
+    string public constant SWAP_FACTORY =
+        "../fanbase-swap/core/out/FanbaseV2Factory.sol/FanbaseV2Factory.json";
+    string public constant SWAP_PAIR =
+        "../fanbase-swap/core/out/FanbaseV2Pair.sol/FanbaseV2Pair.json";
+    string public constant SWAP_ROUTER =
+        "../fanbase-swap/periphery/out/FanbaseV2Router02.sol/FanbaseV2Router02.json";
 
     // the client Safe is 2 of 3 (PLAN.md)
     uint256 public constant SAFE_THRESHOLD = 2;
@@ -106,8 +106,8 @@ contract DeployFanbase is Script {
         address competitiveReward;
         address friendlyReward;
         address niftyswapFactory;
-        address uniswapFactory;
-        address uniswapRouter;
+        address swapFactory;
+        address swapRouter;
     }
 
     function run() external returns (Deployment memory d) {
@@ -155,7 +155,7 @@ contract DeployFanbase is Script {
     ) public returns (Deployment memory d) {
         _checkParams(p, deployer);
         require(
-            keccak256(vm.getCode(UNISWAP_PAIR)) == PAIR_INIT_CODE_HASH,
+            keccak256(vm.getCode(SWAP_PAIR)) == PAIR_INIT_CODE_HASH,
             "pair build differs from router hash"
         );
 
@@ -196,12 +196,12 @@ contract DeployFanbase is Script {
         d.niftyswapFactory = _create(NIFTYSWAP_FACTORY, abi.encode(timelock));
 
         // swap: fee to treasury, then the right to change it to the Timelock
-        d.uniswapFactory = _create(UNISWAP_FACTORY, abi.encode(deployer));
-        IUniswapV2FactoryAdmin(d.uniswapFactory).setFeeTo(p.treasury);
-        IUniswapV2FactoryAdmin(d.uniswapFactory).setFeeToSetter(timelock);
-        d.uniswapRouter = _create(
-            UNISWAP_ROUTER,
-            abi.encode(d.uniswapFactory, p.weth)
+        d.swapFactory = _create(SWAP_FACTORY, abi.encode(deployer));
+        IFanbaseV2FactoryAdmin(d.swapFactory).setFeeTo(p.treasury);
+        IFanbaseV2FactoryAdmin(d.swapFactory).setFeeToSetter(timelock);
+        d.swapRouter = _create(
+            SWAP_ROUTER,
+            abi.encode(d.swapFactory, p.weth)
         );
     }
 
@@ -263,11 +263,11 @@ contract DeployFanbase is Script {
         );
 
         // swap
-        IUniswapV2FactoryAdmin f = IUniswapV2FactoryAdmin(d.uniswapFactory);
+        IFanbaseV2FactoryAdmin f = IFanbaseV2FactoryAdmin(d.swapFactory);
         require(f.feeTo() == p.treasury, "swap fee receiver");
         require(f.feeToSetter() == timelock, "swap fee setter");
-        IUniswapV2RouterInfo r = IUniswapV2RouterInfo(d.uniswapRouter);
-        require(r.factory() == d.uniswapFactory && r.WETH() == p.weth, "router");
+        IFanbaseV2RouterInfo r = IFanbaseV2RouterInfo(d.swapRouter);
+        require(r.factory() == d.swapFactory && r.WETH() == p.weth, "router");
 
         // the code on chain is our build (contracts without immutables)
         _sameCode(timelock, "TimelockController.sol:TimelockController");
@@ -278,7 +278,7 @@ contract DeployFanbase is Script {
         _sameCode(d.competitiveReward, "ERC20CompetitiveRewardModuleFactory.sol:ERC20CompetitiveRewardModuleFactory");
         _sameCode(d.friendlyReward, "ERC20FriendlyRewardModuleFactory.sol:ERC20FriendlyRewardModuleFactory");
         _sameCode(d.niftyswapFactory, NIFTYSWAP_FACTORY);
-        _sameCode(d.uniswapFactory, UNISWAP_FACTORY);
+        _sameCode(d.swapFactory, SWAP_FACTORY);
 
         // the deployer kept nothing
         require(
@@ -359,8 +359,8 @@ contract DeployFanbase is Script {
         vm.serializeAddress(k, "ERC20CompetitiveRewardModuleFactory", d.competitiveReward);
         vm.serializeAddress(k, "ERC20FriendlyRewardModuleFactory", d.friendlyReward);
         vm.serializeAddress(k, "NiftyswapFactory20", d.niftyswapFactory);
-        vm.serializeAddress(k, "UniswapV2Factory", d.uniswapFactory);
-        string memory json = vm.serializeAddress(k, "UniswapV2Router02", d.uniswapRouter);
+        vm.serializeAddress(k, "FanbaseV2Factory", d.swapFactory);
+        string memory json = vm.serializeAddress(k, "FanbaseV2Router02", d.swapRouter);
         vm.createDir(DEPLOYMENTS_DIR, true);
         vm.writeJson(json, _deploymentsFile());
     }
@@ -377,8 +377,8 @@ contract DeployFanbase is Script {
         d.competitiveReward = vm.parseJsonAddress(json, ".ERC20CompetitiveRewardModuleFactory");
         d.friendlyReward = vm.parseJsonAddress(json, ".ERC20FriendlyRewardModuleFactory");
         d.niftyswapFactory = vm.parseJsonAddress(json, ".NiftyswapFactory20");
-        d.uniswapFactory = vm.parseJsonAddress(json, ".UniswapV2Factory");
-        d.uniswapRouter = vm.parseJsonAddress(json, ".UniswapV2Router02");
+        d.swapFactory = vm.parseJsonAddress(json, ".FanbaseV2Factory");
+        d.swapRouter = vm.parseJsonAddress(json, ".FanbaseV2Router02");
     }
 
     function _create(
@@ -402,7 +402,7 @@ contract DeployFanbase is Script {
         console.log("ERC20CompetitiveRewardModuleFactory", d.competitiveReward);
         console.log("ERC20FriendlyRewardModuleFactory", d.friendlyReward);
         console.log("NiftyswapFactory20", d.niftyswapFactory);
-        console.log("UniswapV2Factory", d.uniswapFactory);
-        console.log("UniswapV2Router02", d.uniswapRouter);
+        console.log("FanbaseV2Factory", d.swapFactory);
+        console.log("FanbaseV2Router02", d.swapRouter);
     }
 }
