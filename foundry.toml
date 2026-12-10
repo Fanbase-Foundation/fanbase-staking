@@ -13,5 +13,12 @@ remappings = [
   "@openzeppelin/contracts/=lib/openzeppelin-contracts/contracts/",
   "forge-std/=lib/forge-std/src/",
 ]
+# the deploy script reads build artifacts of the sibling repos
+fs_permissions = [
+  { access = "read", path = "../fanbase-nft-swap/foundry_artifacts" },
+  { access = "read", path = "../fanbase-swap/core/out" },
+  { access = "read", path = "../fanbase-swap/periphery/out" },
+]
+
 [lint]
 lint_on_build = false

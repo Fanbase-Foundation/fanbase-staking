@@ -3,8 +3,11 @@ ERC20FriendlyRewardModule
 
 https://github.com/gysr-io/core
 
-Modified by Fanbase (2026): fix SC-05, clear leftover weighted shares
-when no stakes remain. See the "Fanbase fix SC-05" comment.
+Modified by Fanbase (2026):
+- fix SC-05, clear leftover weighted shares when no stakes remain;
+- fix SC-07, compute rewards from the same rounded weighted shares that
+  are counted in totalStakingShares.
+See the "Fanbase fix" comments.
 
 SPDX-License-Identifier: MIT
 */
@@ -330,9 +333,12 @@ contract ERC20FriendlyRewardModule is ERC20BaseRewardModule {
         uint256 bonus,
         uint256 rewardTally
     ) internal view returns (uint256) {
+        // Fanbase fix SC-07: weight the shares exactly as they are counted in
+        // totalStakingShares (rounded down), so that payouts never exceed
+        // the rewards unlocked for those weighted shares
         return
-            ((((rewardsPerStakedShare - rewardTally) * shares) / 1e18) *
-                bonus) / 1e18; // counteract rewardsPerStakedShare coefficient // counteract bonus coefficient
+            ((rewardsPerStakedShare - rewardTally) * ((shares * bonus) / 1e18)) /
+            1e18; // counteract rewardsPerStakedShare coefficient
     }
 
     /**
