@@ -123,3 +123,7 @@ coverage.json
 
 gas_report.txt
 gas_report_legacy.txt
+
+# foundry
+out/
+cache/

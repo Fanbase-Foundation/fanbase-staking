@@ -1,95 +1,29 @@
-# GYSR core
+# Fanbase Staking
 
-This repository contains the Solidity contracts for the GYSR core procotol, including modular pools, factory system, and token.
+Staking pools for Fanbase, based on GYSR core v3.0.0 (https://github.com/gysr-io/core, tag `3.0.0`, audited by Dedaub in April 2023).
 
-For more information on the project, whitepapers, audits, and other resources,
-see [gysr.io](https://www.gysr.io/)
+## Changes from GYSR v3.0.0
 
+- `ERC20FriendlyRewardModule`: fix for leftover weighted shares after split unstakes with a GYSR bonus. Without it, rewards unlocked while a pool is empty stay locked in the module (comment "Fanbase fix SC-05").
+- New `ERC1155StakingModule` and `ERC1155StakingModuleFactory`, modelled on the GYSR ERC721 module. One token id per call (`stakingdata = abi.encode(tokenId)`). Every unit earns the same number of shares. The module pulls tokens itself, so call `setApprovalForAll(module, true)` on the token first.
 
-## Install
+All other contracts are unchanged.
 
-To use the core contracts, interfaces, libraries, or ABIs in your own project
+## Notes
+
+- The GYSR bonus is paid in the token set as GYSR in `PoolFactory`, which for Fanbase is WFNB. The bonus formula is unchanged from GYSR v3.
+- Only pools listed by the Fanbase `PoolFactory` are official. Anyone can deploy contracts with the same code outside the factory.
+
+## Build and test
 
 ```
-npm install @gysr/core
+git submodule update --init --recursive
+forge build
+forge test
 ```
 
-See the [documentation](https://docs.gysr.io/developers) to learn more about interacting with the GYSR protocol.
+The compiler settings (solc 0.8.18, optimizer 10000 runs) match the upstream `hardhat.config.js`.
 
-*Note: the package is published with solidity `^0.8.18` compatibility, but core contracts have only been tested and audited with solidity `0.8.18` exact.*
+## License
 
-
-## Development
-
-Both **Node.js** and **npm** are required for package management and testing. See instructions
-for installation [here](https://docs.npmjs.com/downloading-and-installing-node-js-and-npm).
-
-This project uses [Hardhat](https://hardhat.org/docs) for development, testing, and deployment.
-
-To install these packages along with other dependencies:
-```
-npm install
-```
-
-
-## Test
-
-To run all unit tests
-```
-npm test
-```
-
-To run some subset of tests
-```
-npx hardhat compile && npx hardhat test --grep ERC20CompetitiveRewardModule
-```
-
-
-## Deploy
-
-Copy `.env.template` to `.env` and define the `INFURA_KEY`, `DEPLOYER_INDEX`,
-and `ETHERSCAN_KEY` variables.
-
-
-To deploy GYSR token to Goerli
-```
-npx hardhat run --network goerli scripts/i_deploy_token.js
-```
-
-Once GYSR token is deployed, define the `GYSR_ADDRESS` variable in your `.env` file.
-
-
-To deploy the configuration contract to Goerli
-```
-npx hardhat run --network goerli scripts/i_deploy_config.js
-```
-
-Once the configuration contract is deployed, define the `CONFIG_ADDRESS` variable in your `.env` file.
-
-
-To deploy the factory contract to Goerli
-```
-npx hardhat run --network goerli scripts/ii_deploy_factory.js
-```
-
-Once the factory is deployed, define the `FACTORY_ADDRESS` variable in your `.env` file.
-
-
-To deploy the ERC20 staking module factory to Goerli
-```
-npx hardhat run --network goerli scripts/iii_deploy_module_factory_staking.js
-```
-
-
-To deploy the ERC20 competitive reward module factory to Goerli
-```
-npx hardhat run --network goerli scripts/iii_deploy_module_factory_competitive.js
-```
-
-Follow the remaining migration steps to deploy all contracts and libraries.
-
-
-To verify a contract on Goerli
-```
-npx hardhat verify --network goerli --contract contracts/PoolFactory.sol:PoolFactory 0xpoolfactory 0xgysrtoken 0xconfig
-```
+MIT, see `LICENSE` and `NOTICE`.

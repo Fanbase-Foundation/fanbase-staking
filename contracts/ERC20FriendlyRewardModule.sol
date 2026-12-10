@@ -3,6 +3,9 @@ ERC20FriendlyRewardModule
 
 https://github.com/gysr-io/core
 
+Modified by Fanbase (2026): fix SC-05, clear leftover weighted shares
+when no stakes remain. See the "Fanbase fix SC-05" comment.
+
 SPDX-License-Identifier: MIT
 */
 
@@ -282,6 +285,12 @@ contract ERC20FriendlyRewardModule is ERC20BaseRewardModule {
 
         // update global totals
         totalRawStakingShares -= shares;
+        // Fanbase fix SC-05: rounding in split unstakes can leave a weighted
+        // remainder with no stakers behind it; clear it so rewards unlocked
+        // while the pool is empty go to the next staker instead of nobody
+        if (totalRawStakingShares == 0) {
+            totalStakingShares = 0;
+        }
 
         if (rewardAmount > 0) {
             _distribute(receiver, address(_token), rewardAmount);

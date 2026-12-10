@@ -1,0 +1,9 @@
+Fanbase Staking
+Copyright (c) 2026 Fanbase
+
+This product is based on GYSR core v3.0.0
+(https://github.com/gysr-io/core), Copyright (c) 2020-2023 gysr-io, MIT License.
+Files changed by Fanbase say so in their header. New files are marked
+"Fanbase addition".
+
+It uses OpenZeppelin Contracts v4.8.3 (MIT License).
