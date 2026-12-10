@@ -242,6 +242,19 @@ contract ERC1155StakingModuleTest is Test {
         assertApproxEqRel(reward.balanceOf(bob), 250e18, 1e12);
     }
 
+    function test_claimBoundedByOwnStake() public {
+        (Pool pool, ERC1155StakingModule sm) = _friendlyPool();
+        _stake(pool, alice, 1, 3);
+        vm.warp(block.timestamp + 1);
+        vm.prank(alice);
+        vm.expectRevert(bytes("smo9"));
+        pool.claim(4, "", "");
+        // the module itself refuses too, whoever owns the pool
+        vm.prank(address(pool));
+        vm.expectRevert(bytes("smo9"));
+        sm.claim(alice, 4, "");
+    }
+
     // ---------- F-04: competitive pool unstakes and claims ----------
 
     function test_F04_competitivePoolUnstakeAndClaimWork() public {
