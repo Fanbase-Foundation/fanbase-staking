@@ -20,9 +20,11 @@ import "./OwnerController.sol";
  * @title ERC1155 staking module
  *
  * @notice this staking module allows users to deposit units of one ERC1155
- * token id per call in exchange for shares credited to their address. Every
- * unit of every id earns the same number of shares. When the user unstakes,
- * these shares will be burned and a reward will be distributed.
+ * token id per call in exchange for shares credited to their address. Only
+ * the ids listed at creation can be staked, and every unit of a listed id
+ * earns the same number of shares, so the pool creator should list ids of
+ * equal value. When the user unstakes, these shares will be burned and a
+ * reward will be distributed.
  *
  * @dev the module pulls tokens itself, so the user must call
  * setApprovalForAll(module, true) on the token first. Tokens sent to the
@@ -38,6 +40,11 @@ contract ERC1155StakingModule is
 {
     // constant
     uint256 public constant SHARES_PER_TOKEN = 1e6;
+    // most ids a module can list
+    uint256 public constant MAX_IDS = 100;
+    // most units the module can hold in total; keeps share math of the reward
+    // modules far from overflow even if the token can be minted freely
+    uint256 public constant MAX_TOTAL_STAKED = 1e24;
 
     // members
     IERC1155 private immutable _token;
@@ -49,15 +56,32 @@ contract ERC1155StakingModule is
     mapping(address => mapping(uint256 => uint256)) public staked;
     // total units staked in the module, across all users and ids
     uint256 public totalStaked;
+    // ids that can be staked
+    mapping(uint256 => bool) public allowedIds;
+    uint256[] private _ids;
 
     /**
      * @param token_ the ERC1155 token that will be staked
+     * @param ids_ the token ids that can be staked, 1 to MAX_IDS, no duplicates
      * @param factory_ address of module factory
      */
-    constructor(address token_, address factory_) {
+    constructor(address token_, uint256[] memory ids_, address factory_) {
         require(IERC165(token_).supportsInterface(0xd9b67a26), "smo1");
+        require(ids_.length > 0 && ids_.length <= MAX_IDS, "smo13");
+        for (uint256 i = 0; i < ids_.length; ++i) {
+            require(!allowedIds[ids_[i]], "smo14");
+            allowedIds[ids_[i]] = true;
+        }
+        _ids = ids_;
         _token = IERC1155(token_);
         _factory = factory_;
+    }
+
+    /**
+     * @notice the token ids that can be staked
+     */
+    function ids() external view returns (uint256[] memory) {
+        return _ids;
     }
 
     /**
@@ -115,6 +139,8 @@ contract ERC1155StakingModule is
         require(amount > 0, "smo2");
         require(data.length == 32, "smo3");
         uint256 id = abi.decode(data, (uint256));
+        require(allowedIds[id], "smo15");
+        require(totalStaked + amount <= MAX_TOTAL_STAKED, "smo16");
 
         // transfer to module and check what actually arrived
         uint256 before = _token.balanceOf(address(this), id);

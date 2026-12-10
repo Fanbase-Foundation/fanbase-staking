@@ -105,6 +105,11 @@ contract StakingHandler is Test {
  * - after any history every staker can leave, also after the funding has ended.
  */
 contract StakingInvariantsTest is Test {
+    function _ids3() internal pure returns (uint256[] memory a) {
+        a = new uint256[](3);
+        (a[0], a[1], a[2]) = (1, 2, 3);
+    }
+
     uint256 constant FUNDING = 10_000e18;
 
     StakingHandler handler;
@@ -131,7 +136,7 @@ contract StakingInvariantsTest is Test {
             pf.create(
                 address(sf),
                 address(rf),
-                abi.encode(address(nft)),
+                abi.encode(address(nft), _ids3()),
                 // vesting: 20% at start, full after 7 days
                 abi.encode(address(wfnb), uint256(0.2e18), uint256(7 days))
             )

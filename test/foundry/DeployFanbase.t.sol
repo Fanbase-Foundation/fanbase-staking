@@ -52,6 +52,21 @@ interface IExchangeAdmin {
 
 /// stands in for the client Safe: a contract that only acts when told to
 contract SafeStandIn {
+    uint256 public threshold = 2;
+    address[] internal owners = [address(0xA1), address(0xA2), address(0xA3)];
+
+    function getThreshold() external view returns (uint256) {
+        return threshold;
+    }
+
+    function getOwners() external view returns (address[] memory) {
+        return owners;
+    }
+
+    function setThreshold(uint256 t) external {
+        threshold = t;
+    }
+
     function exec(address to, bytes calldata data) external returns (bytes memory) {
         (bool ok, bytes memory ret) = to.call(data);
         require(ok, "safe call failed");
@@ -66,6 +81,11 @@ contract Multi1155 is ERC1155 {
 }
 
 contract DeployFanbaseTest is Test, DeployFanbase {
+    function _ids1() internal pure returns (uint256[] memory a) {
+        a = new uint256[](1);
+        a[0] = 1;
+    }
+
     DeployFanbase.Deployment d;
     DeployFanbase.Params p;
 
@@ -115,6 +135,59 @@ contract DeployFanbaseTest is Test, DeployFanbase {
         IUniswapV2FactoryAdmin(d.uniswapFactory).setFeeToSetter(deployer);
         vm.expectRevert(bytes("swap fee setter"));
         this.check(d, p, deployer);
+    }
+
+    // ---------- second audit round: parameter checks, code checks, on-chain verify ----------
+
+    function test_safeMustBeTwoOfThree() public {
+        DeployFanbase.Params memory bad = p;
+        bad.safe = address(wfnb); // a token by mistake
+        vm.expectRevert();
+        this.deploy(bad, deployer);
+
+        safe.setThreshold(1);
+        vm.expectRevert(bytes("Safe is not 2 of 3"));
+        this.deploy(p, deployer);
+        safe.setThreshold(2);
+    }
+
+    function test_wethMustBeWeth() public {
+        DeployFanbase.Params memory bad = p;
+        bad.weth = address(wfnb);
+        vm.expectRevert(bytes("same address in two roles"));
+        this.deploy(bad, deployer);
+
+        bad.weth = address(new TestToken()); // some other token
+        vm.expectRevert(bytes("WETH is not WETH"));
+        this.deploy(bad, deployer);
+    }
+
+    function test_treasuryCannotBeAToken() public {
+        DeployFanbase.Params memory bad = p;
+        bad.treasury = address(wfnb);
+        vm.expectRevert(bytes("same address in two roles"));
+        this.deploy(bad, deployer);
+    }
+
+    function test_checkCatchesWrongCode() public {
+        DeployFanbase.Deployment memory wrong = d;
+        wrong.erc1155Staking = d.erc721Staking; // e.g. a wrong factory wired in
+        // the whitelist check passes (both are type 1), the code check catches it
+        vm.expectRevert();
+        this.check(wrong, p, deployer);
+    }
+
+    function test_verifyStillPassesAfterPoolsExist() public {
+        _check(d, p, deployer, false);
+        d.poolFactory.create(
+            d.erc1155Staking,
+            d.friendlyReward,
+            abi.encode(address(new Multi1155(treasury)), _ids1()),
+            abi.encode(address(wfnb), uint256(1e18), uint256(0))
+        );
+        vm.expectRevert(bytes("pools"));
+        this.check(d, p, deployer);
+        _check(d, p, deployer, false);
     }
 
     function test_badParamsRejected() public {
@@ -220,7 +293,7 @@ contract DeployFanbaseTest is Test, DeployFanbase {
             d.poolFactory.create(
                 d.erc1155Staking,
                 d.friendlyReward,
-                abi.encode(address(nft)),
+                abi.encode(address(nft), _ids1()),
                 abi.encode(address(wfnb), uint256(1e18), uint256(0))
             )
         );

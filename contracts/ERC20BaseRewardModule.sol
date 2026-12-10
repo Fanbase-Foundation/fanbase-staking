@@ -3,6 +3,10 @@ ERC20BaseRewardModule
 
 https://github.com/gysr-io/core
 
+Modified by Fanbase (2026):
+- fix A3-02, reject a funding whose end does not fit in uint64 (it froze
+  the pool forever, or was silently truncated). See "Fanbase fix A3-02".
+
 SPDX-License-Identifier: MIT
 */
 
@@ -155,6 +159,9 @@ abstract contract ERC20BaseRewardModule is
         require(amount > 0, "rm1");
         require(start >= block.timestamp, "rm2");
         require(_fundings[token].length < MAX_ACTIVE_FUNDINGS, "rm3");
+        // Fanbase fix A3-02: start and duration are stored as uint64, and start + duration
+        // must not overflow later in _unlockable, or every update of the pool reverts
+        require(start + duration <= type(uint64).max, "rm4");
 
         IERC20 rewardToken = IERC20(token);
         uint256 minted = rewardToken.receiveWithFee(

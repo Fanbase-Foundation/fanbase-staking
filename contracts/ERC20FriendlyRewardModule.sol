@@ -6,7 +6,9 @@ https://github.com/gysr-io/core
 Modified by Fanbase (2026):
 - fix SC-05, clear leftover weighted shares when no stakes remain;
 - fix SC-07, compute rewards from the same rounded weighted shares that
-  are counted in totalStakingShares.
+  are counted in totalStakingShares;
+- fix A3-01, carry the rounding remainder of unlocked rewards over in
+  rewardDust instead of dropping it.
 See the "Fanbase fix" comments.
 
 SPDX-License-Identifier: MIT
@@ -428,10 +430,18 @@ contract ERC20FriendlyRewardModule is ERC20BaseRewardModule {
         }
 
         uint256 rewardsToUnlock = _unlockTokens(address(_token)) + rewardDust;
-        rewardDust = 0;
 
         // global accounting
-        rewardsPerStakedShare += (rewardsToUnlock * 1e18) / totalStakingShares;
+        // Fanbase fix A3-01: carry the remainder lost to integer division into rewardDust
+        // for the next update, instead of dropping it. Frequent updates (open to anyone)
+        // could otherwise leave unlocked rewards credited to nobody. The credited part is
+        // rounded up so the carry never credits more than was unlocked.
+        uint256 increment = (rewardsToUnlock * 1e18) / totalStakingShares;
+        rewardsPerStakedShare += increment;
+        rewardDust =
+            rewardsToUnlock -
+            (increment * totalStakingShares + 1e18 - 1) /
+            1e18;
     }
 
     /**

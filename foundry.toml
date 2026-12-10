@@ -18,6 +18,9 @@ fs_permissions = [
   { access = "read", path = "../fanbase-nft-swap/foundry_artifacts" },
   { access = "read", path = "../fanbase-swap/core/out" },
   { access = "read", path = "../fanbase-swap/periphery/out" },
+  # own build, to compare deployed code; addresses saved by run() and read by verify()
+  { access = "read", path = "./out" },
+  { access = "read-write", path = "./deployments" },
 ]
 
 [lint]

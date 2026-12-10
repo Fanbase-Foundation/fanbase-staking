@@ -68,12 +68,17 @@ contract ERC1155StakingModuleTest is Test {
 
     // ---------- helpers ----------
 
+    function _ids3() internal pure returns (uint256[] memory a) {
+        a = new uint256[](3);
+        (a[0], a[1], a[2]) = (1, 2, 3);
+    }
+
     function _friendlyPool() internal returns (Pool pool, ERC1155StakingModule sm) {
         pool = Pool(
             poolFactory.create(
                 address(stakingFactory),
                 address(friendlyFactory),
-                abi.encode(address(nft)),
+                abi.encode(address(nft), _ids3()),
                 abi.encode(address(reward), uint256(1e18), uint256(0))
             )
         );
@@ -86,7 +91,7 @@ contract ERC1155StakingModuleTest is Test {
             poolFactory.create(
                 address(stakingFactory),
                 address(competitiveFactory),
-                abi.encode(address(nft)),
+                abi.encode(address(nft), _ids3()),
                 abi.encode(address(reward), uint256(1e18), uint256(1e18), uint256(0))
             )
         );
@@ -287,9 +292,70 @@ contract ERC1155StakingModuleTest is Test {
 
     function test_factoryRejectsNonERC1155AndBadData() public {
         vm.expectRevert();
-        stakingFactory.createModule(address(0), abi.encode(address(reward)));
+        stakingFactory.createModule(address(0), abi.encode(address(reward), _ids3()));
         vm.expectRevert(bytes("smof1"));
         stakingFactory.createModule(address(0), "");
+        vm.expectRevert(bytes("smof1"));
+        stakingFactory.createModule(address(0), abi.encode(address(nft)));
+    }
+
+    // ---------- second audit round: A-01 total cap, A-02 id allowlist ----------
+
+    function test_A02_onlyListedIdsCanBeStaked() public {
+        (Pool pool, ERC1155StakingModule sm) = _friendlyPool();
+        assertEq(sm.ids().length, 3);
+        assertTrue(sm.allowedIds(2));
+        assertFalse(sm.allowedIds(4));
+        // a cheap or freshly minted id outside the list cannot enter the pool
+        nft.mint(attacker, 4, 1000);
+        vm.prank(attacker);
+        nft.setApprovalForAll(address(sm), true);
+        vm.prank(attacker);
+        vm.expectRevert(bytes("smo15"));
+        pool.stake(1000, abi.encode(uint256(4)), "");
+        // listed ids still work
+        _stake(pool, alice, 2, 5);
+        assertEq(sm.staked(alice, 2), 5);
+    }
+
+    function test_A02_idListValidated() public {
+        uint256[] memory none = new uint256[](0);
+        vm.expectRevert(bytes("smof1")); // the factory already sees there is no id
+        stakingFactory.createModule(address(0), abi.encode(address(nft), none));
+        uint256[] memory dup = new uint256[](2);
+        (dup[0], dup[1]) = (5, 5);
+        vm.expectRevert(bytes("smo14"));
+        stakingFactory.createModule(address(0), abi.encode(address(nft), dup));
+        uint256[] memory many = new uint256[](101);
+        for (uint256 i; i < 101; ++i) many[i] = i;
+        vm.expectRevert(bytes("smo13"));
+        stakingFactory.createModule(address(0), abi.encode(address(nft), many));
+        many = new uint256[](100);
+        for (uint256 i; i < 100; ++i) many[i] = i;
+        ERC1155StakingModule m = ERC1155StakingModule(
+            stakingFactory.createModule(address(0), abi.encode(address(nft), many))
+        );
+        assertTrue(m.allowedIds(99));
+    }
+
+    function test_A01_hugeStakeRejectedAndPoolKeepsWorking() public {
+        (Pool pool, ERC1155StakingModule sm) = _competitivePool();
+        _stake(pool, alice, 1, 5);
+        uint256 cap = sm.MAX_TOTAL_STAKED();
+        nft.mint(attacker, 1, 1e70);
+        vm.prank(attacker);
+        nft.setApprovalForAll(address(sm), true);
+        vm.prank(attacker);
+        vm.expectRevert(bytes("smo16"));
+        pool.stake(cap, abi.encode(uint256(1)), "");
+        // the cap itself is fine and the pool keeps working for a long time
+        vm.prank(attacker);
+        pool.stake(cap - 5, abi.encode(uint256(1)), "");
+        vm.warp(block.timestamp + 3650 days);
+        _unstake(pool, alice, 1, 5);
+        assertEq(nft.balanceOf(alice, 1), 10);
+        vm.prank(attacker);
+        pool.unstake(cap - 5, abi.encode(uint256(1)), "");
     }
 
     function test_supportsReceiverInterface() public {

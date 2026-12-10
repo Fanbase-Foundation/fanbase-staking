@@ -20,7 +20,7 @@ import "./ERC1155StakingModule.sol";
  *
  * @dev it is called by the parent PoolFactory and is responsible
  * for parsing constructor arguments before creating a new contract.
- * data is abi.encode(address token)
+ * data is abi.encode(address token, uint256[] ids)
  */
 contract ERC1155StakingModuleFactory is IModuleFactory {
     /**
@@ -30,15 +30,19 @@ contract ERC1155StakingModuleFactory is IModuleFactory {
         address,
         bytes calldata data
     ) external override returns (address) {
-        // validate
-        require(data.length == 32, "smof1");
+        // validate: token, offset, length, at least one id
+        require(data.length >= 128, "smof1");
 
-        // parse staking token
-        address token = abi.decode(data, (address));
+        // parse staking token and allowed ids
+        (address token, uint256[] memory ids) = abi.decode(
+            data,
+            (address, uint256[])
+        );
 
         // create module
         ERC1155StakingModule module = new ERC1155StakingModule(
             token,
+            ids,
             address(this)
         );
         module.transferOwnership(msg.sender);

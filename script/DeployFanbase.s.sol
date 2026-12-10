@@ -29,6 +29,16 @@ interface IUniswapV2RouterInfo {
     function WETH() external view returns (address);
 }
 
+interface ISafeInfo {
+    function getThreshold() external view returns (uint256);
+    function getOwners() external view returns (address[] memory);
+}
+
+interface ITokenInfo {
+    function symbol() external view returns (string memory);
+    function decimals() external view returns (uint8);
+}
+
 /**
  * @title Fanbase deployment
  *
@@ -48,7 +58,12 @@ interface IUniswapV2RouterInfo {
  *   FANBASE_TREASURY  receives the pool spend fee and the swap protocol fee
  *
  * The deployer key is never read here: pass it to forge script with
- * --account (keystore) or --ledger.
+ * --account (keystore) or --ledger. Always broadcast with --slow, so that
+ * each transaction is sent only after the previous one succeeded.
+ *
+ * run() saves the addresses to deployments/<chain id>.json. After the
+ * transactions are mined, run verify() against the same RPC to check the
+ * real on-chain state: forge script ... --sig "verify()" --rpc-url <rpc>
  */
 contract DeployFanbase is Script {
     // decisions recorded in PLAN.md
@@ -69,6 +84,10 @@ contract DeployFanbase is Script {
         "../fanbase-swap/core/out/UniswapV2Pair.sol/UniswapV2Pair.json";
     string public constant UNISWAP_ROUTER =
         "../fanbase-swap/periphery/out/UniswapV2Router02.sol/UniswapV2Router02.json";
+
+    // the client Safe is 2 of 3 (PLAN.md)
+    uint256 public constant SAFE_THRESHOLD = 2;
+    uint256 public constant SAFE_OWNERS = 3;
 
     struct Params {
         address wfnb;
@@ -92,21 +111,39 @@ contract DeployFanbase is Script {
     }
 
     function run() external returns (Deployment memory d) {
-        require(block.chainid == vm.envUint("FANBASE_CHAIN_ID"), "wrong network");
-        Params memory p = Params({
-            wfnb: vm.envAddress("FANBASE_WFNB"),
-            weth: vm.envAddress("FANBASE_WETH"),
-            safe: vm.envAddress("FANBASE_SAFE"),
-            treasury: vm.envAddress("FANBASE_TREASURY")
-        });
+        Params memory p = _envParams();
 
         vm.startBroadcast();
         (, address deployer, ) = vm.readCallers();
         d = deploy(p, deployer);
         vm.stopBroadcast();
 
+        // this runs on forge's local simulation, before anything is sent;
+        // verify() repeats it on the real chain afterwards
         check(d, p, deployer);
+        _save(d, deployer);
         _log(d);
+    }
+
+    /**
+     * @notice checks the deployment on the real chain after the transactions
+     * are mined; reads the addresses saved by run()
+     */
+    function verify() external view {
+        Params memory p = _envParams();
+        (Deployment memory d, address deployer) = _load();
+        _check(d, p, deployer, false);
+        console.log("verified on chain", block.chainid);
+    }
+
+    function _envParams() internal view returns (Params memory p) {
+        require(block.chainid == vm.envUint("FANBASE_CHAIN_ID"), "wrong network");
+        p = Params({
+            wfnb: vm.envAddress("FANBASE_WFNB"),
+            weth: vm.envAddress("FANBASE_WETH"),
+            safe: vm.envAddress("FANBASE_SAFE"),
+            treasury: vm.envAddress("FANBASE_TREASURY")
+        });
     }
 
     /**
@@ -169,13 +206,26 @@ contract DeployFanbase is Script {
     }
 
     /**
-     * @notice checks the result on chain; reverts on any mismatch
+     * @notice checks a fresh deployment; reverts on any mismatch
      */
     function check(
         Deployment memory d,
         Params memory p,
         address deployer
     ) public view {
+        _check(d, p, deployer, true);
+    }
+
+    /**
+     * @param fresh right after the deploy no pool exists yet; later anyone may create pools
+     */
+    function _check(
+        Deployment memory d,
+        Params memory p,
+        address deployer,
+        bool fresh
+    ) internal view {
+        _checkParams(p, deployer);
         TimelockController t = d.timelock;
         address timelock = address(t);
 
@@ -204,7 +254,7 @@ contract DeployFanbase is Script {
                 uint256(d.poolFactory.whitelist(d.friendlyReward)) == 2,
             "whitelist"
         );
-        require(d.poolFactory.count() == 0, "pools");
+        if (fresh) require(d.poolFactory.count() == 0, "pools");
 
         // NFT exchange
         require(
@@ -218,6 +268,17 @@ contract DeployFanbase is Script {
         require(f.feeToSetter() == timelock, "swap fee setter");
         IUniswapV2RouterInfo r = IUniswapV2RouterInfo(d.uniswapRouter);
         require(r.factory() == d.uniswapFactory && r.WETH() == p.weth, "router");
+
+        // the code on chain is our build (contracts without immutables)
+        _sameCode(timelock, "TimelockController.sol:TimelockController");
+        _sameCode(address(d.config), "Configuration.sol:Configuration");
+        _sameCode(d.erc20Staking, "ERC20StakingModuleFactory.sol:ERC20StakingModuleFactory");
+        _sameCode(d.erc721Staking, "ERC721StakingModuleFactory.sol:ERC721StakingModuleFactory");
+        _sameCode(d.erc1155Staking, "ERC1155StakingModuleFactory.sol:ERC1155StakingModuleFactory");
+        _sameCode(d.competitiveReward, "ERC20CompetitiveRewardModuleFactory.sol:ERC20CompetitiveRewardModuleFactory");
+        _sameCode(d.friendlyReward, "ERC20FriendlyRewardModuleFactory.sol:ERC20FriendlyRewardModuleFactory");
+        _sameCode(d.niftyswapFactory, NIFTYSWAP_FACTORY);
+        _sameCode(d.uniswapFactory, UNISWAP_FACTORY);
 
         // the deployer kept nothing
         require(
@@ -250,6 +311,74 @@ contract DeployFanbase is Script {
             p.safe != deployer && p.treasury != deployer,
             "deployer cannot be Safe or treasury"
         );
+        // no address used in two roles by mistake
+        require(
+            p.wfnb != p.weth &&
+                p.safe != p.wfnb &&
+                p.safe != p.weth &&
+                p.treasury != p.wfnb &&
+                p.treasury != p.weth,
+            "same address in two roles"
+        );
+        // the Safe really is a 2 of 3 Safe; admin power given to anything else is lost
+        require(
+            ISafeInfo(p.safe).getThreshold() == SAFE_THRESHOLD &&
+                ISafeInfo(p.safe).getOwners().length == SAFE_OWNERS,
+            "Safe is not 2 of 3"
+        );
+        // the router's wrapped native token cannot be changed later
+        require(
+            keccak256(bytes(ITokenInfo(p.weth).symbol())) == keccak256("WETH") &&
+                ITokenInfo(p.weth).decimals() == 18,
+            "WETH is not WETH"
+        );
+    }
+
+    function _sameCode(address addr, string memory artifact) internal view {
+        require(
+            addr.codehash == keccak256(vm.getDeployedCode(artifact)),
+            string.concat("code differs: ", artifact)
+        );
+    }
+
+    string internal constant DEPLOYMENTS_DIR = "deployments/";
+
+    function _deploymentsFile() internal view returns (string memory) {
+        return string.concat(DEPLOYMENTS_DIR, vm.toString(block.chainid), ".json");
+    }
+
+    function _save(Deployment memory d, address deployer) internal {
+        string memory k = "deployment";
+        vm.serializeAddress(k, "deployer", deployer);
+        vm.serializeAddress(k, "TimelockController", address(d.timelock));
+        vm.serializeAddress(k, "Configuration", address(d.config));
+        vm.serializeAddress(k, "PoolFactory", address(d.poolFactory));
+        vm.serializeAddress(k, "ERC20StakingModuleFactory", d.erc20Staking);
+        vm.serializeAddress(k, "ERC721StakingModuleFactory", d.erc721Staking);
+        vm.serializeAddress(k, "ERC1155StakingModuleFactory", d.erc1155Staking);
+        vm.serializeAddress(k, "ERC20CompetitiveRewardModuleFactory", d.competitiveReward);
+        vm.serializeAddress(k, "ERC20FriendlyRewardModuleFactory", d.friendlyReward);
+        vm.serializeAddress(k, "NiftyswapFactory20", d.niftyswapFactory);
+        vm.serializeAddress(k, "UniswapV2Factory", d.uniswapFactory);
+        string memory json = vm.serializeAddress(k, "UniswapV2Router02", d.uniswapRouter);
+        vm.createDir(DEPLOYMENTS_DIR, true);
+        vm.writeJson(json, _deploymentsFile());
+    }
+
+    function _load() internal view returns (Deployment memory d, address deployer) {
+        string memory json = vm.readFile(_deploymentsFile());
+        deployer = vm.parseJsonAddress(json, ".deployer");
+        d.timelock = TimelockController(payable(vm.parseJsonAddress(json, ".TimelockController")));
+        d.config = Configuration(vm.parseJsonAddress(json, ".Configuration"));
+        d.poolFactory = PoolFactory(vm.parseJsonAddress(json, ".PoolFactory"));
+        d.erc20Staking = vm.parseJsonAddress(json, ".ERC20StakingModuleFactory");
+        d.erc721Staking = vm.parseJsonAddress(json, ".ERC721StakingModuleFactory");
+        d.erc1155Staking = vm.parseJsonAddress(json, ".ERC1155StakingModuleFactory");
+        d.competitiveReward = vm.parseJsonAddress(json, ".ERC20CompetitiveRewardModuleFactory");
+        d.friendlyReward = vm.parseJsonAddress(json, ".ERC20FriendlyRewardModuleFactory");
+        d.niftyswapFactory = vm.parseJsonAddress(json, ".NiftyswapFactory20");
+        d.uniswapFactory = vm.parseJsonAddress(json, ".UniswapV2Factory");
+        d.uniswapRouter = vm.parseJsonAddress(json, ".UniswapV2Router02");
     }
 
     function _create(
