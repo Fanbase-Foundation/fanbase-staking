@@ -83,6 +83,17 @@ contract DeployFanbase is Script {
     string public constant SWAP_ROUTER =
         "../fanbase-swap/periphery/out/FanbaseV2Router02.sol/FanbaseV2Router02.json";
 
+    // keccak256 of the creation code of each artifact, built from the committed source;
+    // a stale or changed build is refused, so only reviewed code is deployed.
+    // After a reviewed source change, rebuild and update these with:
+    // cast keccak $(jq -r .bytecode.object <artifact>)
+    bytes32 public constant NFT_FACTORY_CODE_HASH =
+        0x4e3fc4960f90bfab95dee7fe92c2b83b0d6bc9960042f3cd9df2728e82a9aa70;
+    bytes32 public constant SWAP_FACTORY_CODE_HASH =
+        0x12cf8cac61e4bb94d3e3709cd8a4c7cd43848ef29ba44034b544188909a253f9;
+    bytes32 public constant SWAP_ROUTER_CODE_HASH =
+        0x67991b26f036b90e44312cc6d856cbd66d42e3611d19536a1a1d531937e7658c;
+
     // the client Safe is 2 of 3 (PLAN.md)
     uint256 public constant SAFE_THRESHOLD = 2;
     uint256 public constant SAFE_OWNERS = 3;
@@ -179,14 +190,15 @@ contract DeployFanbase is Script {
 
         // NFT exchange: the Timelock is the factory admin from the start,
         // the platform fee goes to the treasury
-        d.nftFactory = _create(NFT_FACTORY, abi.encode(timelock, p.treasury, NFT_PLATFORM_FEE));
+        d.nftFactory = _create(NFT_FACTORY, NFT_FACTORY_CODE_HASH, abi.encode(timelock, p.treasury, NFT_PLATFORM_FEE));
 
         // swap: fee to treasury, then the right to change it to the Timelock
-        d.swapFactory = _create(SWAP_FACTORY, abi.encode(deployer));
+        d.swapFactory = _create(SWAP_FACTORY, SWAP_FACTORY_CODE_HASH, abi.encode(deployer));
         IFanbaseV2FactoryAdmin(d.swapFactory).setFeeTo(p.treasury);
         IFanbaseV2FactoryAdmin(d.swapFactory).setFeeToSetter(timelock);
         d.swapRouter = _create(
             SWAP_ROUTER,
+            SWAP_ROUTER_CODE_HASH,
             abi.encode(d.swapFactory, p.weth)
         );
     }
@@ -352,9 +364,12 @@ contract DeployFanbase is Script {
 
     function _create(
         string memory artifact,
+        bytes32 codeHash,
         bytes memory args
     ) internal returns (address addr) {
-        bytes memory code = abi.encodePacked(vm.getCode(artifact), args);
+        bytes memory creation = vm.getCode(artifact);
+        require(keccak256(creation) == codeHash, string.concat("build differs from reviewed code: ", artifact));
+        bytes memory code = abi.encodePacked(creation, args);
         assembly {
             addr := create(0, add(code, 0x20), mload(code))
         }

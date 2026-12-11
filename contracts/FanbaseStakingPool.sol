@@ -7,6 +7,8 @@
 // - the accumulator is scaled by 1e36 and may wrap around like Uniswap V3 feeGrowthGlobal,
 //   so tokens with 0 to 18 decimals lose nothing and the math cannot overflow;
 // - rewards of time when nobody staked, and rounding remainders, are kept for the creator;
+// - fractions of a token unit are carried, not dropped: a staker gets them once they add up
+//   to a whole unit, so tokens with 0 decimals pay out fairly too;
 // - funding pays a platform fee set in the factory;
 // - optional linear vesting of claimed rewards, set by the creator at creation.
 pragma solidity 0.8.18;
@@ -44,9 +46,11 @@ abstract contract FanbaseStakingPool is Initializable, ReentrancyGuard {
     uint256 public rewardRate; // reward per second, times PRECISION
     uint256 public lastUpdate;
     uint256 public rewardPerShareStored; // times PRECISION, wraps around
-    uint256 public unallocated; // times PRECISION: reward nobody earned, kept for the owner
+    uint256 public unallocated; // reward nobody earned, kept for the owner
+    uint256 public unallocatedDust; // fraction of a token unit for the owner, times PRECISION, below PRECISION
     mapping(address => uint256) public rewardPerSharePaid;
     mapping(address => uint256) public rewards; // earned and not claimed yet
+    mapping(address => uint256) public rewardsDust; // fraction of a token unit, times PRECISION, below PRECISION
     mapping(address => Vesting) public vesting;
 
     event Staked(address indexed user, uint256 shares);
@@ -96,13 +100,9 @@ abstract contract FanbaseStakingPool is Initializable, ReentrancyGuard {
         }
     }
 
-    /// @return reward earned by `account` and not claimed yet
-    function earned(address account) public view returns (uint256) {
-        uint256 delta;
-        unchecked {
-            delta = rewardPerShare() - rewardPerSharePaid[account];
-        }
-        return rewards[account] + Math.mulDiv(shares[account], delta, PRECISION);
+    /// @return amount reward earned by `account` and not claimed yet, whole token units
+    function earned(address account) public view returns (uint256 amount) {
+        (amount, ) = _earned(account);
     }
 
     /// @return vested reward of `account` that a claim pays now
@@ -173,7 +173,7 @@ abstract contract FanbaseStakingPool is Initializable, ReentrancyGuard {
         uint256 total = net * PRECISION;
         if (block.timestamp < periodFinish) total += (periodFinish - block.timestamp) * rewardRate;
         rewardRate = total / duration;
-        unallocated += total % duration;
+        _addUnallocated(total % duration);
         lastUpdate = block.timestamp;
         periodFinish = block.timestamp + duration;
 
@@ -183,9 +183,9 @@ abstract contract FanbaseStakingPool is Initializable, ReentrancyGuard {
     /// @notice sends the owner the reward nobody earned: time with no stake and rounding remainders
     function withdrawUnallocated() external onlyOwner nonReentrant {
         _update(address(0));
-        uint256 amount = unallocated / PRECISION;
+        uint256 amount = unallocated;
         require(amount > 0, "FSP: nothing to withdraw");
-        unallocated -= amount * PRECISION;
+        unallocated = 0;
         rewardToken.safeTransfer(msg.sender, amount);
         emit UnallocatedWithdrawn(msg.sender, amount);
     }
@@ -206,20 +206,47 @@ abstract contract FanbaseStakingPool is Initializable, ReentrancyGuard {
         uint256 accrued = (applicable - lastUpdate) * rewardRate;
         if (accrued > 0) {
             if (totalShares == 0) {
-                unallocated += accrued;
+                _addUnallocated(accrued);
             } else {
                 unchecked {
                     rewardPerShareStored += accrued / totalShares;
                 }
-                unallocated += accrued % totalShares;
+                _addUnallocated(accrued % totalShares);
             }
         }
         lastUpdate = applicable;
 
         if (account != address(0)) {
-            rewards[account] = earned(account);
+            (rewards[account], rewardsDust[account]) = _earned(account);
             rewardPerSharePaid[account] = rewardPerShareStored;
         }
+    }
+
+    /// @dev whole token units and the carried fraction (times PRECISION) earned by `account`
+    function _earned(address account) internal view returns (uint256 amount, uint256 dust) {
+        uint256 delta;
+        unchecked {
+            delta = rewardPerShare() - rewardPerSharePaid[account];
+        }
+        uint256 s = shares[account];
+        amount = rewards[account] + Math.mulDiv(s, delta, PRECISION);
+        dust = rewardsDust[account] + mulmod(s, delta, PRECISION);
+        if (dust >= PRECISION) {
+            dust -= PRECISION;
+            amount += 1;
+        }
+    }
+
+    /// @dev `scaled` is times PRECISION; whole units and the fraction are kept apart so neither can overflow
+    function _addUnallocated(uint256 scaled) internal {
+        uint256 dust = unallocatedDust + (scaled % PRECISION);
+        uint256 whole = scaled / PRECISION;
+        if (dust >= PRECISION) {
+            dust -= PRECISION;
+            whole += 1;
+        }
+        unallocatedDust = dust;
+        unallocated += whole;
     }
 
     function _addShares(address account, uint256 amount) internal {

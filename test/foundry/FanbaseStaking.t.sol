@@ -406,6 +406,66 @@ contract FanbaseERC20PoolTest is StakingBase {
         assertEq(whole.balanceOf(address(p)), 0);
     }
 
+    /// audit 2026-12-11 F1: fractions of a unit were dropped on every update; now they are carried
+    function test_zeroDecimalFractionsAreCarried() external {
+        Token whole = new Token(0);
+        FanbaseERC20Pool p = _pool(address(stake), address(whole), 0);
+        _stake(p, ALICE, 1e18);
+        _stake(p, BOB, 2e18);
+        _fund(p, whole, 3000, 30); // 2910 after the fee, 97 per second
+        for (uint256 i; i < 30; ++i) {
+            skip(1);
+            _claim(p, ALICE); // 32.33 per second
+        }
+        _claim(p, BOB);
+        // before the fix Alice got 0; now only fractions below one unit stay behind
+        assertApproxEqAbs(whole.balanceOf(ALICE), 970, 1);
+        assertApproxEqAbs(whole.balanceOf(BOB), 1940, 1);
+        assertLe(whole.balanceOf(address(p)), 2);
+    }
+
+    /// the owner's fractions are carried too: nothing is lost with no stakers
+    function test_ownerFractionsAreCarried() external {
+        Token whole = new Token(0);
+        FanbaseERC20Pool p = _pool(address(stake), address(whole), 0);
+        _fund(p, whole, 100, 4); // 97 after the fee, 24.25 per second, nobody staked
+        for (uint256 i; i < 4; ++i) {
+            skip(1);
+            vm.prank(CREATOR);
+            p.withdrawUnallocated();
+        }
+        assertEq(whole.balanceOf(CREATOR), 97);
+        assertEq(whole.balanceOf(address(p)), 0);
+    }
+
+    /// what does not divide evenly by the duration is kept for the owner, to the last fraction
+    function test_fundRemainderKept() external {
+        _fund(pool, reward, 1000, 7); // 970 after the fee
+        assertEq(pool.unallocatedDust(), (970 * pool.PRECISION()) % 7);
+        assertEq(pool.rewardRate(), (970 * pool.PRECISION()) / 7);
+    }
+
+    /// audit 2026-12-11 H-1: a huge funding no longer overflows what is kept for the owner,
+    /// so stakes can always be taken out
+    function test_hugeFundingCannotLockStakes() external {
+        Token big = new Token(18);
+        FanbaseERC20Pool p = _pool(address(stake), address(big), 0);
+        uint256 amount = (type(uint256).max / p.PRECISION()) / 10 * 6;
+        _fund(p, big, amount, 1);
+        skip(1);
+        _fund(p, big, amount, 1);
+        skip(1);
+        _stake(p, ALICE, 1e30);
+        _fund(p, big, 1, 5 * 365 days);
+        skip(5 * 365 days);
+        _unstake(p, ALICE, 1e30);
+        _claim(p, ALICE);
+        assertEq(stake.balanceOf(ALICE), 1e30);
+        vm.prank(CREATOR);
+        p.withdrawUnallocated();
+        assertLe(big.balanceOf(address(p)), 1); // fractions below one unit
+    }
+
     function test_sixDecimalRewardOverManyUpdates() external {
         Token usdc = new Token(6);
         FanbaseERC20Pool p = _pool(address(stake), address(usdc), 0);
@@ -708,7 +768,7 @@ contract PoolHandler is Test {
     }
 
     function withdrawUnallocated() external {
-        if (pool.unallocated() < pool.PRECISION()) return;
+        if (pool.unallocated() == 0) return;
         vm.prank(creator);
         pool.withdrawUnallocated();
     }
@@ -735,19 +795,26 @@ contract FanbaseStakingInvariantsTest is StakingBase {
         targetContract(address(handler));
     }
 
+    /// the pool holds what it owes, and nothing more than fractions of a unit is lost (S5):
+    /// below one unit per staker, one for the owner and one for the rest of the period
     function invariant_solvent() external view {
-        uint256 owedScaled = pool.unallocated();
+        uint256 owedScaled;
         if (block.timestamp < pool.periodFinish()) {
-            owedScaled += (pool.periodFinish() - block.timestamp) * pool.rewardRate();
+            owedScaled = (pool.periodFinish() - block.timestamp) * pool.rewardRate();
         }
-        uint256 owed;
+        // accrued since the last update and not yet split: the part no staker earns goes to the owner
+        uint256 accrued = (pool.lastTimeRewardApplicable() - pool.lastUpdate()) * pool.rewardRate();
+        owedScaled += pool.unallocatedDust() + (pool.totalShares() == 0 ? accrued : accrued % pool.totalShares());
+        uint256 owed = pool.unallocated();
         for (uint256 i; i < 3; ++i) {
             address u = handler.users(i);
             (uint256 locked, , ) = pool.vesting(u);
             owed += pool.earned(u) + locked;
         }
+        uint256 need = pool.totalShares() + owed + owedScaled / pool.PRECISION();
         uint256 bal = token.balanceOf(address(pool));
-        assertGe(bal, pool.totalShares() + owed + owedScaled / pool.PRECISION());
+        assertGe(bal, need);
+        assertLe(bal - need, 5);
     }
 
     function invariant_sharesAddUp() external view {

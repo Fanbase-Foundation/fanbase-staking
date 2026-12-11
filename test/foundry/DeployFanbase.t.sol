@@ -13,6 +13,13 @@ contract TestToken is ERC20("Test", "TST") {
     }
 }
 
+/// minimal wrapped ether for the tests: symbol WETH, 18 decimals, deposit mints
+contract TestWETH is ERC20("Wrapped Ether", "WETH") {
+    function deposit() external payable {
+        _mint(msg.sender, msg.value);
+    }
+}
+
 interface IWETH {
     function deposit() external payable;
     function approve(address, uint256) external returns (bool);
@@ -104,7 +111,7 @@ contract DeployFanbaseTest is Test, DeployFanbase {
         vm.warp(1_700_000_000);
         safe = new SafeStandIn();
         wfnb = new TestToken();
-        weth = deployCode("../fanbase-swap/periphery/out/WETH9.sol/WETH9.json");
+        weth = address(new TestWETH());
         p = DeployFanbase.Params(weth, address(safe), treasury);
 
         // inside a forge script every call goes out from the deployer wallet;
@@ -112,6 +119,37 @@ contract DeployFanbaseTest is Test, DeployFanbase {
         vm.startPrank(deployer, deployer);
         d = deploy(p, deployer);
         vm.stopPrank();
+    }
+
+    // ---------- audit 2026-12-11: only the reviewed builds are deployed ----------
+
+    function test_buildDiffersFromReviewedCodeRefused() public {
+        vm.expectRevert(bytes(string.concat("build differs from reviewed code: ", NFT_FACTORY)));
+        this.createForTest(NFT_FACTORY, bytes32(uint256(NFT_FACTORY_CODE_HASH) ^ 1));
+    }
+
+    function createForTest(string memory artifact, bytes32 codeHash) external returns (address) {
+        return _create(artifact, codeHash, abi.encode(address(1), treasury, NFT_PLATFORM_FEE));
+    }
+
+    function test_pinnedHashesMatchBuilds() public view {
+        assertEq(keccak256(vm.getCode(NFT_FACTORY)), NFT_FACTORY_CODE_HASH);
+        assertEq(keccak256(vm.getCode(SWAP_FACTORY)), SWAP_FACTORY_CODE_HASH);
+        assertEq(keccak256(vm.getCode(SWAP_ROUTER)), SWAP_ROUTER_CODE_HASH);
+    }
+
+    /// the reviewed router build computes pair addresses with the hash of the reviewed pair build
+    function test_routerUsesPairHash() public view {
+        bytes memory code = vm.getCode(SWAP_ROUTER);
+        bool found;
+        for (uint256 i; i + 32 <= code.length && !found; ++i) {
+            bytes32 w;
+            assembly {
+                w := mload(add(add(code, 0x20), i))
+            }
+            found = w == PAIR_INIT_CODE_HASH;
+        }
+        assertTrue(found);
     }
 
     // ---------- the run itself ----------
