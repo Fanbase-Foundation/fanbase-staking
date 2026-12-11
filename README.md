@@ -36,7 +36,7 @@ MIT, see `LICENSE` and `NOTICE`.
 
 ## Deploy
 
-`script/DeployFanbase.s.sol` deploys all Fanbase contracts of one network in one run and hands every right to a TimelockController (2-day delay) run by the client Safe. Build `fanbase-nft-swap`, `fanbase-swap/core` and `fanbase-swap/periphery` first; they must sit next to this repo.
+`script/DeployFanbase.s.sol` deploys all Fanbase contracts of one network in one run and hands every right to `FanbaseTimelock` (OpenZeppelin TimelockController 4.8.3 with no changes, 2-day delay) run by the client Safe. Build `fanbase-nft-swap`, `fanbase-swap/core` and `fanbase-swap/periphery` first; they must sit next to this repo.
 
 ```
 FANBASE_CHAIN_ID=... FANBASE_WFNB=... FANBASE_WETH=... FANBASE_SAFE=... FANBASE_TREASURY=... \

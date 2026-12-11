@@ -225,7 +225,7 @@ contract DeployFanbaseTest is Test, DeployFanbase {
             Configuration.setAddressUint96,
             (SPEND_FEE_KEY, newTreasury, uint96(0.2e18))
         );
-        TimelockController t = d.timelock;
+        FanbaseTimelock t = d.timelock;
 
         // the Safe cannot call the config directly
         vm.expectRevert(bytes("safe call failed"));

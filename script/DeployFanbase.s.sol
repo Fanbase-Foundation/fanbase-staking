@@ -2,7 +2,7 @@
 pragma solidity 0.8.18;
 
 import "forge-std/Script.sol";
-import "@openzeppelin/contracts/governance/TimelockController.sol";
+import "../contracts/FanbaseTimelock.sol";
 
 import "../contracts/Configuration.sol";
 import "../contracts/PoolFactory.sol";
@@ -43,7 +43,7 @@ interface ITokenInfo {
  * @title Fanbase deployment
  *
  * @notice deploys all 11 Fanbase contracts in one run, hands every right to
- * one TimelockController run by the client Safe, then checks that the
+ * one FanbaseTimelock run by the client Safe, then checks that the
  * deployer kept nothing.
  *
  * Repos must sit side by side and be built first:
@@ -97,7 +97,7 @@ contract DeployFanbase is Script {
     }
 
     struct Deployment {
-        TimelockController timelock;
+        FanbaseTimelock timelock;
         Configuration config;
         PoolFactory poolFactory;
         address erc20Staking;
@@ -162,7 +162,7 @@ contract DeployFanbase is Script {
         // admin: only the Safe proposes, executes and cancels; no separate admin
         address[] memory safeOnly = new address[](1);
         safeOnly[0] = p.safe;
-        d.timelock = new TimelockController(
+        d.timelock = new FanbaseTimelock(
             TIMELOCK_DELAY,
             safeOnly,
             safeOnly,
@@ -226,7 +226,7 @@ contract DeployFanbase is Script {
         bool fresh
     ) internal view {
         _checkParams(p, deployer);
-        TimelockController t = d.timelock;
+        FanbaseTimelock t = d.timelock;
         address timelock = address(t);
 
         // timelock: Safe only, 2 days, nobody else
@@ -270,7 +270,7 @@ contract DeployFanbase is Script {
         require(r.factory() == d.swapFactory && r.WETH() == p.weth, "router");
 
         // the code on chain is our build (contracts without immutables)
-        _sameCode(timelock, "TimelockController.sol:TimelockController");
+        _sameCode(timelock, "FanbaseTimelock.sol:FanbaseTimelock");
         _sameCode(address(d.config), "Configuration.sol:Configuration");
         _sameCode(d.erc20Staking, "ERC20StakingModuleFactory.sol:ERC20StakingModuleFactory");
         _sameCode(d.erc721Staking, "ERC721StakingModuleFactory.sol:ERC721StakingModuleFactory");
@@ -292,7 +292,7 @@ contract DeployFanbase is Script {
         );
     }
 
-    function _noTimelockRole(TimelockController t, address who) internal view {
+    function _noTimelockRole(FanbaseTimelock t, address who) internal view {
         require(
             !t.hasRole(t.TIMELOCK_ADMIN_ROLE(), who) &&
                 !t.hasRole(t.PROPOSER_ROLE(), who) &&
@@ -350,7 +350,7 @@ contract DeployFanbase is Script {
     function _save(Deployment memory d, address deployer) internal {
         string memory k = "deployment";
         vm.serializeAddress(k, "deployer", deployer);
-        vm.serializeAddress(k, "TimelockController", address(d.timelock));
+        vm.serializeAddress(k, "FanbaseTimelock", address(d.timelock));
         vm.serializeAddress(k, "Configuration", address(d.config));
         vm.serializeAddress(k, "PoolFactory", address(d.poolFactory));
         vm.serializeAddress(k, "ERC20StakingModuleFactory", d.erc20Staking);
@@ -368,7 +368,7 @@ contract DeployFanbase is Script {
     function _load() internal view returns (Deployment memory d, address deployer) {
         string memory json = vm.readFile(_deploymentsFile());
         deployer = vm.parseJsonAddress(json, ".deployer");
-        d.timelock = TimelockController(payable(vm.parseJsonAddress(json, ".TimelockController")));
+        d.timelock = FanbaseTimelock(payable(vm.parseJsonAddress(json, ".FanbaseTimelock")));
         d.config = Configuration(vm.parseJsonAddress(json, ".Configuration"));
         d.poolFactory = PoolFactory(vm.parseJsonAddress(json, ".PoolFactory"));
         d.erc20Staking = vm.parseJsonAddress(json, ".ERC20StakingModuleFactory");
@@ -393,7 +393,7 @@ contract DeployFanbase is Script {
     }
 
     function _log(Deployment memory d) internal view {
-        console.log("TimelockController", address(d.timelock));
+        console.log("FanbaseTimelock", address(d.timelock));
         console.log("Configuration", address(d.config));
         console.log("PoolFactory", address(d.poolFactory));
         console.log("ERC20StakingModuleFactory", d.erc20Staking);
