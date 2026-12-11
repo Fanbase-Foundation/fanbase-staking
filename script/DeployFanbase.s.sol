@@ -13,8 +13,10 @@ import "../contracts/ERC20CompetitiveRewardModuleFactory.sol";
 import "../contracts/ERC20FriendlyRewardModuleFactory.sol";
 
 // minimal interfaces for contracts built in the sibling repos with other compilers
-interface INiftyswapFactory20Admin {
+interface IFnbswapFactory20Admin {
     function getOwner() external view returns (address);
+    function platformFeeInfo() external view returns (address recipient, uint256 fee);
+    function lpFeeAllowed(uint256 lpFee) external view returns (bool);
 }
 
 interface IFanbaseV2FactoryAdmin {
@@ -75,9 +77,12 @@ contract DeployFanbase is Script {
     bytes32 public constant PAIR_INIT_CODE_HASH =
         0x5fa74f34962a418c2cee0a022e7e7f080c3ad9db5bb8d674c342c5fb8ea4b2f9;
 
+    // NFT exchange platform fee per 10000: 1%, like OpenSea (PLAN.md)
+    uint256 public constant NFT_PLATFORM_FEE = 100;
+
     // artifacts of the sibling repos
-    string public constant NIFTYSWAP_FACTORY =
-        "../fanbase-nft-swap/foundry_artifacts/NiftyswapFactory20.sol/NiftyswapFactory20.json";
+    string public constant NFT_FACTORY =
+        "../fanbase-nft-swap/foundry_artifacts/FnbswapFactory20.sol/FnbswapFactory20.json";
     string public constant SWAP_FACTORY =
         "../fanbase-swap/core/out/FanbaseV2Factory.sol/FanbaseV2Factory.json";
     string public constant SWAP_PAIR =
@@ -105,7 +110,7 @@ contract DeployFanbase is Script {
         address erc1155Staking;
         address competitiveReward;
         address friendlyReward;
-        address niftyswapFactory;
+        address nftFactory;
         address swapFactory;
         address swapRouter;
     }
@@ -192,8 +197,9 @@ contract DeployFanbase is Script {
         d.poolFactory.transferControl(timelock);
         d.poolFactory.transferOwnership(timelock);
 
-        // NFT exchange: the Timelock is the factory admin from the start
-        d.niftyswapFactory = _create(NIFTYSWAP_FACTORY, abi.encode(timelock));
+        // NFT exchange: the Timelock is the factory admin from the start,
+        // the platform fee goes to the treasury
+        d.nftFactory = _create(NFT_FACTORY, abi.encode(timelock, p.treasury, NFT_PLATFORM_FEE));
 
         // swap: fee to treasury, then the right to change it to the Timelock
         d.swapFactory = _create(SWAP_FACTORY, abi.encode(deployer));
@@ -257,10 +263,13 @@ contract DeployFanbase is Script {
         if (fresh) require(d.poolFactory.count() == 0, "pools");
 
         // NFT exchange
-        require(
-            INiftyswapFactory20Admin(d.niftyswapFactory).getOwner() == timelock,
-            "niftyswap owner"
-        );
+        IFnbswapFactory20Admin n = IFnbswapFactory20Admin(d.nftFactory);
+        require(n.getOwner() == timelock, "nft exchange owner");
+        (address nftFeeTo, uint256 nftFee) = n.platformFeeInfo();
+        require(nftFeeTo == p.treasury && nftFee == NFT_PLATFORM_FEE, "nft platform fee");
+        if (fresh) {
+            require(n.lpFeeAllowed(5) && n.lpFeeAllowed(10) && n.lpFeeAllowed(30), "nft lp fees");
+        }
 
         // swap
         IFanbaseV2FactoryAdmin f = IFanbaseV2FactoryAdmin(d.swapFactory);
@@ -277,7 +286,7 @@ contract DeployFanbase is Script {
         _sameCode(d.erc1155Staking, "ERC1155StakingModuleFactory.sol:ERC1155StakingModuleFactory");
         _sameCode(d.competitiveReward, "ERC20CompetitiveRewardModuleFactory.sol:ERC20CompetitiveRewardModuleFactory");
         _sameCode(d.friendlyReward, "ERC20FriendlyRewardModuleFactory.sol:ERC20FriendlyRewardModuleFactory");
-        _sameCode(d.niftyswapFactory, NIFTYSWAP_FACTORY);
+        _sameCode(d.nftFactory, NFT_FACTORY);
         _sameCode(d.swapFactory, SWAP_FACTORY);
 
         // the deployer kept nothing
@@ -286,7 +295,7 @@ contract DeployFanbase is Script {
                 d.config.controller() != deployer &&
                 d.poolFactory.owner() != deployer &&
                 d.poolFactory.controller() != deployer &&
-                INiftyswapFactory20Admin(d.niftyswapFactory).getOwner() != deployer &&
+                n.getOwner() != deployer &&
                 f.feeToSetter() != deployer,
             "deployer kept a right"
         );
@@ -358,7 +367,7 @@ contract DeployFanbase is Script {
         vm.serializeAddress(k, "ERC1155StakingModuleFactory", d.erc1155Staking);
         vm.serializeAddress(k, "ERC20CompetitiveRewardModuleFactory", d.competitiveReward);
         vm.serializeAddress(k, "ERC20FriendlyRewardModuleFactory", d.friendlyReward);
-        vm.serializeAddress(k, "NiftyswapFactory20", d.niftyswapFactory);
+        vm.serializeAddress(k, "FnbswapFactory20", d.nftFactory);
         vm.serializeAddress(k, "FanbaseV2Factory", d.swapFactory);
         string memory json = vm.serializeAddress(k, "FanbaseV2Router02", d.swapRouter);
         vm.createDir(DEPLOYMENTS_DIR, true);
@@ -376,7 +385,7 @@ contract DeployFanbase is Script {
         d.erc1155Staking = vm.parseJsonAddress(json, ".ERC1155StakingModuleFactory");
         d.competitiveReward = vm.parseJsonAddress(json, ".ERC20CompetitiveRewardModuleFactory");
         d.friendlyReward = vm.parseJsonAddress(json, ".ERC20FriendlyRewardModuleFactory");
-        d.niftyswapFactory = vm.parseJsonAddress(json, ".NiftyswapFactory20");
+        d.nftFactory = vm.parseJsonAddress(json, ".FnbswapFactory20");
         d.swapFactory = vm.parseJsonAddress(json, ".FanbaseV2Factory");
         d.swapRouter = vm.parseJsonAddress(json, ".FanbaseV2Router02");
     }
@@ -401,7 +410,7 @@ contract DeployFanbase is Script {
         console.log("ERC1155StakingModuleFactory", d.erc1155Staking);
         console.log("ERC20CompetitiveRewardModuleFactory", d.competitiveReward);
         console.log("ERC20FriendlyRewardModuleFactory", d.friendlyReward);
-        console.log("NiftyswapFactory20", d.niftyswapFactory);
+        console.log("FnbswapFactory20", d.nftFactory);
         console.log("FanbaseV2Factory", d.swapFactory);
         console.log("FanbaseV2Router02", d.swapRouter);
     }

@@ -40,9 +40,10 @@ interface ISwapFactory {
     function getPair(address, address) external view returns (address);
 }
 
-interface INiftyFactory {
-    function createExchange(address, address, uint256, uint256) external;
-    function tokensToExchange(address, address, uint256, uint256) external view returns (address);
+interface INftFactory {
+    function createExchange(address, address, uint256) external;
+    function tokensToExchange(address, address, uint256) external view returns (address);
+    function setPlatformFee(address, uint256) external;
 }
 
 interface IExchangeAdmin {
@@ -121,7 +122,7 @@ contract DeployFanbaseTest is Test, DeployFanbase {
             address(d.timelock), address(d.config), address(d.poolFactory),
             d.erc20Staking, d.erc721Staking, d.erc1155Staking,
             d.competitiveReward, d.friendlyReward,
-            d.niftyswapFactory, d.swapFactory, d.swapRouter
+            d.nftFactory, d.swapFactory, d.swapRouter
         ];
         for (uint256 i; i < all.length; ++i) {
             assertGt(all[i].code.length, 0);
@@ -316,10 +317,18 @@ contract DeployFanbaseTest is Test, DeployFanbase {
         assertEq(nft.balanceOf(user, 1), 100);
     }
 
-    function test_niftyswapAdminIsTimelock() public {
+    function test_nftExchangeAdminIsTimelock() public {
         Multi1155 nft = new Multi1155(user);
-        INiftyFactory(d.niftyswapFactory).createExchange(address(nft), address(wfnb), 100, 0);
-        address ex = INiftyFactory(d.niftyswapFactory).tokensToExchange(address(nft), address(wfnb), 100, 0);
+        INftFactory f = INftFactory(d.nftFactory);
+        f.createExchange(address(nft), address(wfnb), 10);
+        address ex = f.tokensToExchange(address(nft), address(wfnb), 10);
+
+        // only the Timelock changes the platform fee
+        vm.prank(deployer);
+        vm.expectRevert();
+        f.setPlatformFee(deployer, 500);
+        vm.prank(address(d.timelock));
+        f.setPlatformFee(treasury, 200);
 
         vm.prank(deployer);
         vm.expectRevert();
