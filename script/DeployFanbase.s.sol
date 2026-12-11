@@ -88,7 +88,7 @@ contract DeployFanbase is Script {
     // After a reviewed source change, rebuild and update these with:
     // cast keccak $(jq -r .bytecode.object <artifact>)
     bytes32 public constant NFT_FACTORY_CODE_HASH =
-        0x4e3fc4960f90bfab95dee7fe92c2b83b0d6bc9960042f3cd9df2728e82a9aa70;
+        0x84f9ff82046e9975ab3ba5fd7f076a55126cb84f43a55489b8ca72bf29810211;
     bytes32 public constant SWAP_FACTORY_CODE_HASH =
         0x12cf8cac61e4bb94d3e3709cd8a4c7cd43848ef29ba44034b544188909a253f9;
     bytes32 public constant SWAP_ROUTER_CODE_HASH =
