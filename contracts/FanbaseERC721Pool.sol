@@ -13,15 +13,16 @@ contract FanbaseERC721Pool is FanbaseStakingPool {
         address owner_,
         address stakingToken_,
         address rewardToken_,
+        uint256 vestingStart_,
         uint256 vestingPeriod_
     ) external initializer {
         require(stakingToken_.code.length > 0, "FSP: stake not a contract");
-        _initPool(owner_, rewardToken_, vestingPeriod_);
+        _initPool(owner_, rewardToken_, vestingStart_, vestingPeriod_);
         stakingToken = IERC721(stakingToken_);
     }
 
     function stake(uint256[] calldata tokenIds) external nonReentrant {
-        _update(msg.sender);
+        _update();
         for (uint256 i; i < tokenIds.length; ++i) {
             uint256 id = tokenIds[i];
             stakingToken.transferFrom(msg.sender, address(this), id);
@@ -32,7 +33,7 @@ contract FanbaseERC721Pool is FanbaseStakingPool {
     }
 
     function unstake(uint256[] calldata tokenIds) external nonReentrant {
-        _update(msg.sender);
+        _update();
         _removeShares(msg.sender, tokenIds.length);
         for (uint256 i; i < tokenIds.length; ++i) {
             uint256 id = tokenIds[i];

@@ -215,7 +215,7 @@ contract DeployFanbaseTest is Test, DeployFanbase {
 
     function test_verifyStillPassesAfterPoolsExist() public {
         _check(d, p, deployer, false);
-        d.stakingFactory.createERC1155Pool(address(new Multi1155(treasury)), _ids1(), address(wfnb), 0, "");
+        d.stakingFactory.createERC1155Pool(address(new Multi1155(treasury)), _ids1(), address(wfnb), 0, 0, "");
         vm.expectRevert(bytes("pools"));
         this.check(d, p, deployer);
         _check(d, p, deployer, false);
@@ -317,7 +317,7 @@ contract DeployFanbaseTest is Test, DeployFanbase {
     function test_stakingPoolPaysFundingFeeToTreasury() public {
         Multi1155 nft = new Multi1155(user);
         FanbaseERC1155Pool pool = FanbaseERC1155Pool(
-            d.stakingFactory.createERC1155Pool(address(nft), _ids1(), address(wfnb), 0, "Fans")
+            d.stakingFactory.createERC1155Pool(address(nft), _ids1(), address(wfnb), 0, 0, "Fans")
         );
         wfnb.approve(address(pool), 1000e18);
         pool.fund(1000e18, 10 days);
@@ -333,7 +333,7 @@ contract DeployFanbaseTest is Test, DeployFanbase {
         pool.unstake(_ids1(), ten);
         vm.stopPrank();
 
-        assertApproxEqAbs(wfnb.balanceOf(user), 970e18, 1);
+        assertApproxEqAbs(wfnb.balanceOf(user), 970e18, 10 days); // the rate is rounded down per second
         assertEq(nft.balanceOf(user, 1), 100);
     }
 

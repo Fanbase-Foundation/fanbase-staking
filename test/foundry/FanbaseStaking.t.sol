@@ -120,9 +120,9 @@ contract FanbaseStakingFactoryTest is StakingBase {
 
     function test_createPools() external {
         vm.startPrank(CREATOR);
-        address p20 = factory.createERC20Pool(address(stake), address(reward), 0, "WFNB pool");
-        address p721 = factory.createERC721Pool(address(new Nft721()), address(reward), 7 days, "Cards");
-        address p1155 = factory.createERC1155Pool(address(new Nft1155()), _ids(1, 2), address(reward), 0, "Tickets");
+        address p20 = factory.createERC20Pool(address(stake), address(reward), 0, 0, "WFNB pool");
+        address p721 = factory.createERC721Pool(address(new Nft721()), address(reward), 0.5e18, 7 days, "Cards");
+        address p1155 = factory.createERC1155Pool(address(new Nft1155()), _ids(1, 2), address(reward), 0, 0, "Tickets");
         vm.stopPrank();
 
         assertEq(factory.poolCount(), 3);
@@ -137,38 +137,38 @@ contract FanbaseStakingFactoryTest is StakingBase {
     function test_createdEventCarriesName() external {
         vm.recordLogs();
         vm.prank(CREATOR);
-        factory.createERC20Pool(address(stake), address(reward), 0, "Fan club");
+        factory.createERC20Pool(address(stake), address(reward), 0, 0, "Fan club");
         Vm.Log[] memory logs = vm.getRecordedLogs();
-        (, , , string memory name) = abi.decode(logs[logs.length - 1].data, (uint8, address, uint256, string));
+        (, , , , string memory name) = abi.decode(logs[logs.length - 1].data, (uint8, address, uint256, uint256, string));
         assertEq(name, "Fan club");
     }
 
     function test_templatesAndPoolsCannotBeInitializedAgain() external {
         FanbaseERC20Pool t = FanbaseERC20Pool(factory.erc20Template());
         vm.expectRevert("Initializable: contract is already initialized");
-        t.initialize(ALICE, address(stake), address(reward), 0);
+        t.initialize(ALICE, address(stake), address(reward), 0, 0);
 
-        address p = factory.createERC20Pool(address(stake), address(reward), 0, "");
+        address p = factory.createERC20Pool(address(stake), address(reward), 0, 0, "");
         vm.expectRevert("Initializable: contract is already initialized");
-        FanbaseERC20Pool(p).initialize(ALICE, address(stake), address(reward), 0);
+        FanbaseERC20Pool(p).initialize(ALICE, address(stake), address(reward), 0, 0);
     }
 
     function test_createChecks() external {
         vm.expectRevert("FSP: stake not a contract");
-        factory.createERC20Pool(ALICE, address(reward), 0, "");
+        factory.createERC20Pool(ALICE, address(reward), 0, 0, "");
         vm.expectRevert("FSP: reward not a contract");
-        factory.createERC20Pool(address(stake), ALICE, 0, "");
+        factory.createERC20Pool(address(stake), ALICE, 0, 0, "");
         vm.expectRevert("FSP: vesting too long");
-        factory.createERC20Pool(address(stake), address(reward), 365 days + 1, "");
-        factory.createERC20Pool(address(stake), address(reward), 365 days, "");
+        factory.createERC20Pool(address(stake), address(reward), 0, 365 days + 1, "");
+        factory.createERC20Pool(address(stake), address(reward), 0, 365 days, "");
 
         address nft = address(new Nft1155());
         vm.expectRevert("FSP: bad id list");
-        factory.createERC1155Pool(nft, new uint256[](0), address(reward), 0, "");
+        factory.createERC1155Pool(nft, new uint256[](0), address(reward), 0, 0, "");
         vm.expectRevert("FSP: bad id list");
-        factory.createERC1155Pool(nft, new uint256[](101), address(reward), 0, "");
+        factory.createERC1155Pool(nft, new uint256[](101), address(reward), 0, 0, "");
         vm.expectRevert("FSP: duplicate id");
-        factory.createERC1155Pool(nft, _ids(3, 3), address(reward), 0, "");
+        factory.createERC1155Pool(nft, _ids(3, 3), address(reward), 0, 0, "");
     }
 
     function test_fundingFee() external {
@@ -211,12 +211,12 @@ contract FanbaseERC20PoolTest is StakingBase {
         _factory();
         stake = new Token(18);
         reward = new Token(18);
-        pool = _pool(address(stake), address(reward), 0);
+        pool = _pool(address(stake), address(reward), 0, 0);
     }
 
-    function _pool(address s, address r, uint256 vest) internal returns (FanbaseERC20Pool p) {
+    function _pool(address s, address r, uint256 vestStart, uint256 vestPeriod) internal returns (FanbaseERC20Pool p) {
         vm.prank(CREATOR);
-        p = FanbaseERC20Pool(factory.createERC20Pool(s, r, vest, ""));
+        p = FanbaseERC20Pool(factory.createERC20Pool(s, r, vestStart, vestPeriod, ""));
     }
 
     function _stake(FanbaseERC20Pool p, address who, uint256 amount) internal {
@@ -233,11 +233,13 @@ contract FanbaseERC20PoolTest is StakingBase {
         p.unstake(amount);
     }
 
+    // ---------- Synthetix reward math ----------
+
     function test_fundTakesFee() external {
         _fund(pool, reward, 1000e18, 10 days);
         assertEq(reward.balanceOf(TREASURY), 30e18);
         assertEq(reward.balanceOf(address(pool)), 970e18);
-        assertEq(pool.rewardRate(), (970e18 * pool.PRECISION()) / 10 days);
+        assertEq(pool.rewardRate(), 970e18 / uint256(10 days));
         assertEq(pool.periodFinish(), block.timestamp + 10 days);
     }
 
@@ -246,7 +248,7 @@ contract FanbaseERC20PoolTest is StakingBase {
         _fund(pool, reward, 1000e18, 10 days);
         skip(10 days);
         _claim(pool, ALICE);
-        assertApproxEqAbs(reward.balanceOf(ALICE), 970e18, 1);
+        assertApproxEqAbs(reward.balanceOf(ALICE), 970e18, 10 days); // the rate is rounded down per second
         _unstake(pool, ALICE, 100e18);
         assertEq(stake.balanceOf(ALICE), 100e18);
     }
@@ -261,23 +263,19 @@ contract FanbaseERC20PoolTest is StakingBase {
         _claim(pool, ALICE);
         _claim(pool, BOB);
         // first half 485 split 1:3, second half 485 to alice
-        assertApproxEqAbs(reward.balanceOf(ALICE), 121.25e18 + 485e18, 2);
-        assertApproxEqAbs(reward.balanceOf(BOB), 363.75e18, 2);
+        assertApproxEqAbs(reward.balanceOf(ALICE), 121.25e18 + 485e18, 10 days);
+        assertApproxEqAbs(reward.balanceOf(BOB), 363.75e18, 10 days);
     }
 
-    function test_emptyPoolRewardGoesBackToOwner() external {
+    /// as in Synthetix: reward for time with nobody staked stays in the pool
+    function test_emptyPoolRewardStaysInPool() external {
         _fund(pool, reward, 1000e18, 10 days);
         skip(4 days); // nobody staked
         _stake(pool, ALICE, 1e18);
         skip(6 days);
         _claim(pool, ALICE);
-        // the late staker gets only the time she staked
-        assertApproxEqAbs(reward.balanceOf(ALICE), 582e18, 1);
-
-        vm.prank(CREATOR);
-        pool.withdrawUnallocated();
-        assertApproxEqAbs(reward.balanceOf(CREATOR), 388e18, 1);
-        assertLe(reward.balanceOf(address(pool)), 2);
+        assertApproxEqAbs(reward.balanceOf(ALICE), 582e18, 10 days);
+        assertApproxEqAbs(reward.balanceOf(address(pool)), 388e18, 10 days);
     }
 
     function test_refundAddsLeftover() external {
@@ -287,7 +285,7 @@ contract FanbaseERC20PoolTest is StakingBase {
         _fund(pool, reward, 1000e18, 10 days); // 485 left + 970 new over 10 days
         skip(10 days);
         _claim(pool, ALICE);
-        assertApproxEqAbs(reward.balanceOf(ALICE), 1940e18, 2);
+        assertApproxEqAbs(reward.balanceOf(ALICE), 1940e18, 20 days);
     }
 
     function test_noRewardAfterPeriod() external {
@@ -295,7 +293,7 @@ contract FanbaseERC20PoolTest is StakingBase {
         _fund(pool, reward, 1000e18, 10 days);
         skip(30 days);
         _claim(pool, ALICE);
-        assertApproxEqAbs(reward.balanceOf(ALICE), 970e18, 1);
+        assertApproxEqAbs(reward.balanceOf(ALICE), 970e18, 10 days);
         _stake(pool, BOB, 1e18);
         skip(30 days);
         assertEq(pool.earned(BOB), 0);
@@ -310,9 +308,19 @@ contract FanbaseERC20PoolTest is StakingBase {
         assertEq(pool.earned(BOB), 0);
     }
 
+    function test_earnedMatchesClaim() external {
+        _stake(pool, ALICE, 3e18);
+        _stake(pool, BOB, 7e18);
+        _fund(pool, reward, 1000e18, 10 days);
+        skip(3 days);
+        uint256 e = pool.earned(ALICE);
+        _claim(pool, ALICE);
+        assertEq(reward.balanceOf(ALICE), e);
+    }
+
     function test_unstakeWorksWhenRewardTokenIsFrozen() external {
         PausableToken frozen = new PausableToken();
-        FanbaseERC20Pool p = _pool(address(stake), address(frozen), 0);
+        FanbaseERC20Pool p = _pool(address(stake), address(frozen), 0, 0);
         _stake(p, ALICE, 5e18);
         _fund(p, frozen, 100e18, 1 days);
         skip(1 hours);
@@ -322,6 +330,7 @@ contract FanbaseERC20PoolTest is StakingBase {
         p.claim();
         _unstake(p, ALICE, 5e18);
         assertEq(stake.balanceOf(ALICE), 5e18);
+        assertGt(p.rewards(ALICE), 0); // kept until the token works again
     }
 
     function test_cannotUnstakeMoreThanOwnStake() external {
@@ -340,7 +349,7 @@ contract FanbaseERC20PoolTest is StakingBase {
 
     function test_feeOnTransferStakeCountsReceived() external {
         FeeToken ft = new FeeToken();
-        FanbaseERC20Pool p = _pool(address(ft), address(reward), 0);
+        FanbaseERC20Pool p = _pool(address(ft), address(reward), 0, 0);
         _stake(p, ALICE, 100e18);
         assertEq(p.shares(ALICE), 90e18);
         _unstake(p, ALICE, 90e18);
@@ -349,7 +358,7 @@ contract FanbaseERC20PoolTest is StakingBase {
 
     function test_feeOnTransferRewardCountsReceived() external {
         FeeToken ft = new FeeToken();
-        FanbaseERC20Pool p = _pool(address(stake), address(ft), 0);
+        FanbaseERC20Pool p = _pool(address(stake), address(ft), 0, 0);
         _stake(p, ALICE, 1e18);
         ft.mint(CREATOR, 1000e18);
         vm.startPrank(CREATOR);
@@ -357,15 +366,14 @@ contract FanbaseERC20PoolTest is StakingBase {
         p.fund(1000e18, 1 days);
         vm.stopPrank();
         // 900 received, 3% fee = 27 sent out, 2.7 burned by the token on the way
-        uint256 inPool = ft.balanceOf(address(p));
-        assertEq(inPool, 900e18 - 27e18);
+        assertEq(ft.balanceOf(address(p)), 900e18 - 27e18);
         skip(1 days);
         _claim(p, ALICE);
-        assertLe(ft.balanceOf(address(p)), 1);
+        assertLe(ft.balanceOf(address(p)), 1 days);
     }
 
     function test_sameTokenStakeAndReward() external {
-        FanbaseERC20Pool p = _pool(address(stake), address(stake), 0);
+        FanbaseERC20Pool p = _pool(address(stake), address(stake), 0, 0);
         _stake(p, ALICE, 100e18);
         _stake(p, BOB, 50e18);
         _fund(p, stake, 300e18, 3 days);
@@ -375,115 +383,40 @@ contract FanbaseERC20PoolTest is StakingBase {
         _claim(p, ALICE);
         _claim(p, BOB);
         _unstake(p, ALICE, 100e18);
-        assertApproxEqAbs(stake.balanceOf(ALICE) + stake.balanceOf(BOB), 150e18 + 291e18, 2);
-        assertLe(stake.balanceOf(address(p)), 2);
+        assertApproxEqAbs(stake.balanceOf(ALICE) + stake.balanceOf(BOB), 150e18 + 291e18, 3 days);
+        assertLe(stake.balanceOf(address(p)), 3 days);
     }
 
-    function test_zeroDecimalReward() external {
+    /// as in Synthetix: the rate is whole units per second, so a reward smaller than the duration pays nothing
+    function test_tinyRewardRoundsToZero() external {
         Token whole = new Token(0);
-        FanbaseERC20Pool p = _pool(address(stake), address(whole), 0);
-        _stake(p, ALICE, 1_000_000e18);
-        _stake(p, BOB, 3_000_000e18);
-        _fund(p, whole, 1000, 30 days); // 970 after the fee
-        skip(30 days);
-        _claim(p, ALICE);
-        _claim(p, BOB);
-        assertEq(whole.balanceOf(ALICE) + whole.balanceOf(BOB), 969); // 970 minus one unit of rounding
-        assertEq(whole.balanceOf(BOB), 727);
-    }
-
-    function test_roundingRemainderGoesToOwner() external {
-        Token whole = new Token(0);
-        FanbaseERC20Pool p = _pool(address(stake), address(whole), 0);
-        _stake(p, ALICE, 3e36); // a share count large enough to leave a whole unit of remainder
-        _fund(p, whole, 1000, 1000); // 970 after the fee, 0.97 per second
-        skip(1000);
-        _claim(p, ALICE);
-        assertEq(whole.balanceOf(ALICE), 969); // 970 / 3 shares per 1e36, floored
-        vm.prank(CREATOR);
-        p.withdrawUnallocated();
-        assertEq(whole.balanceOf(CREATOR), 1);
-        assertEq(whole.balanceOf(address(p)), 0);
-    }
-
-    /// audit 2026-12-11 F1: fractions of a unit were dropped on every update; now they are carried
-    function test_zeroDecimalFractionsAreCarried() external {
-        Token whole = new Token(0);
-        FanbaseERC20Pool p = _pool(address(stake), address(whole), 0);
+        FanbaseERC20Pool p = _pool(address(stake), address(whole), 0, 0);
         _stake(p, ALICE, 1e18);
-        _stake(p, BOB, 2e18);
-        _fund(p, whole, 3000, 30); // 2910 after the fee, 97 per second
-        for (uint256 i; i < 30; ++i) {
-            skip(1);
-            _claim(p, ALICE); // 32.33 per second
-        }
-        _claim(p, BOB);
-        // before the fix Alice got 0; now only fractions below one unit stay behind
-        assertApproxEqAbs(whole.balanceOf(ALICE), 970, 1);
-        assertApproxEqAbs(whole.balanceOf(BOB), 1940, 1);
-        assertLe(whole.balanceOf(address(p)), 2);
+        _fund(p, whole, 1000, 30 days); // 970 over 2,592,000 seconds
+        assertEq(p.rewardRate(), 0);
+        skip(30 days);
+        assertEq(p.earned(ALICE), 0);
     }
 
-    /// the owner's fractions are carried too: nothing is lost with no stakers
-    function test_ownerFractionsAreCarried() external {
-        Token whole = new Token(0);
-        FanbaseERC20Pool p = _pool(address(stake), address(whole), 0);
-        _fund(p, whole, 100, 4); // 97 after the fee, 24.25 per second, nobody staked
-        for (uint256 i; i < 4; ++i) {
-            skip(1);
-            vm.prank(CREATOR);
-            p.withdrawUnallocated();
-        }
-        assertEq(whole.balanceOf(CREATOR), 97);
-        assertEq(whole.balanceOf(address(p)), 0);
-    }
-
-    /// what does not divide evenly by the duration is kept for the owner, to the last fraction
-    function test_fundRemainderKept() external {
-        _fund(pool, reward, 1000, 7); // 970 after the fee
-        assertEq(pool.unallocatedDust(), (970 * pool.PRECISION()) % 7);
-        assertEq(pool.rewardRate(), (970 * pool.PRECISION()) / 7);
-    }
-
-    /// audit 2026-12-11 H-1: a huge funding no longer overflows what is kept for the owner,
-    /// so stakes can always be taken out
-    function test_hugeFundingCannotLockStakes() external {
-        Token big = new Token(18);
-        FanbaseERC20Pool p = _pool(address(stake), address(big), 0);
-        uint256 amount = (type(uint256).max / p.PRECISION()) / 10 * 6;
-        _fund(p, big, amount, 1);
-        skip(1);
-        _fund(p, big, amount, 1);
-        skip(1);
-        _stake(p, ALICE, 1e30);
-        _fund(p, big, 1, 5 * 365 days);
-        skip(5 * 365 days);
-        _unstake(p, ALICE, 1e30);
-        _claim(p, ALICE);
-        assertEq(stake.balanceOf(ALICE), 1e30);
-        vm.prank(CREATOR);
-        p.withdrawUnallocated();
-        assertLe(big.balanceOf(address(p)), 1); // fractions below one unit
-    }
-
-    function test_sixDecimalRewardOverManyUpdates() external {
+    /// as in Synthetix: reward per share is rounded down at every update; with a 6-decimal reward,
+    /// a large stake and a claim every day, 970 USDC pays out 900
+    function test_sixDecimalReward() external {
         Token usdc = new Token(6);
-        FanbaseERC20Pool p = _pool(address(stake), address(usdc), 0);
-        _stake(p, ALICE, 1e30);
+        FanbaseERC20Pool p = _pool(address(stake), address(usdc), 0, 0);
+        _stake(p, ALICE, 1_000_000e18);
         _fund(p, usdc, 1000e6, 100 days);
         for (uint256 i; i < 100; ++i) {
             skip(1 days);
             _claim(p, ALICE);
         }
-        assertApproxEqAbs(usdc.balanceOf(ALICE), 970e6, 100);
+        // 112 USDC units a second, 9 per share unit a day after rounding: 9e6 a day for 100 days
+        assertEq(usdc.balanceOf(ALICE), 900e6);
     }
 
     function test_onlyOwner() external {
         vm.startPrank(ALICE);
         vm.expectRevert("FSP: not owner");
         pool.fund(1, 1 days);
-        vm.expectRevert("FSP: not owner");
-        pool.withdrawUnallocated();
         vm.expectRevert("FSP: not owner");
         pool.transferOwnership(ALICE);
         vm.stopPrank();
@@ -504,8 +437,6 @@ contract FanbaseERC20PoolTest is StakingBase {
         pool.fund(1, 5 * 365 days + 1);
         vm.expectRevert("FSP: nothing funded");
         pool.fund(0, 1 days);
-        vm.expectRevert("FSP: nothing to withdraw");
-        pool.withdrawUnallocated();
         vm.stopPrank();
     }
 
@@ -516,60 +447,80 @@ contract FanbaseERC20PoolTest is StakingBase {
         assertEq(reward.balanceOf(address(pool)), 1000e18);
     }
 
-    // ---------- vesting ----------
+    // ---------- GYSR vesting ----------
 
-    function test_vestingReleasesLinearly() external {
-        FanbaseERC20Pool p = _pool(address(stake), address(reward), 10 days);
-        _stake(p, ALICE, 1e18);
-        _fund(p, reward, 1000e18, 1 days);
-        skip(1 days);
-        _claim(p, ALICE); // 970 goes into vesting, nothing paid yet
-        assertEq(reward.balanceOf(ALICE), 0);
-        (uint256 locked, , uint256 end) = p.vesting(ALICE);
-        assertApproxEqAbs(locked, 970e18, 1);
-        assertEq(end, block.timestamp + 10 days);
-
+    /// a stake gets vestingStart at once, growing linearly to 100% over vestingPeriod;
+    /// the unvested part goes back to the stakers and a claim restarts the time
+    function test_vestingCoefficientGrowsLinearly() external {
+        FanbaseERC20Pool p = _pool(address(stake), address(reward), 0.25e18, 10 days);
+        uint256 t = block.timestamp;
+        assertEq(p.vestingCoefficient(t), 0.25e18);
         skip(4 days);
-        assertApproxEqAbs(p.releasable(ALICE), 388e18, 1);
-        _claim(p, ALICE);
-        assertApproxEqAbs(reward.balanceOf(ALICE), 388e18, 1);
-
+        assertEq(p.vestingCoefficient(t), 0.55e18);
         skip(6 days);
-        _claim(p, ALICE);
-        assertApproxEqAbs(reward.balanceOf(ALICE), 970e18, 1);
-        (locked, , ) = p.vesting(ALICE);
-        assertEq(locked, 0);
+        assertEq(p.vestingCoefficient(t), 1e18);
+        skip(1 days);
+        assertEq(p.vestingCoefficient(t), 1e18);
     }
 
-    function test_vestingEndIsWeighted() external {
-        FanbaseERC20Pool p = _pool(address(stake), address(reward), 10 days);
-        _stake(p, ALICE, 1e18);
-        _fund(p, reward, 2000e18, 10 days);
-        skip(5 days);
-        _claim(p, ALICE); // 970 locked, end in 10 days
-        uint256 firstEnd = block.timestamp + 10 days;
-        skip(5 days);
-        _claim(p, ALICE); // half of 970 released, 485 left; 970 new
-        uint256 newEnd = block.timestamp + 10 days;
-        (uint256 locked, , uint256 end) = p.vesting(ALICE);
-        assertApproxEqAbs(reward.balanceOf(ALICE), 485e18, 1);
-        assertApproxEqAbs(locked, 1455e18, 2);
-        assertApproxEqAbs(end, (485 * firstEnd + 970 * newEnd) / 1455, 1);
-        skip(10 days);
-        _claim(p, ALICE);
-        assertApproxEqAbs(reward.balanceOf(ALICE), 1940e18, 2);
-    }
-
-    function test_unstakeKeepsVesting() external {
-        FanbaseERC20Pool p = _pool(address(stake), address(reward), 10 days);
+    function test_earlyClaimPaysPartAndRestOnlyLater() external {
+        FanbaseERC20Pool p = _pool(address(stake), address(reward), 0.25e18, 10 days);
         _stake(p, ALICE, 1e18);
         _fund(p, reward, 1000e18, 1 days);
         skip(1 days);
+        _claim(p, ALICE); // 32.5% of 970
+        assertApproxEqAbs(reward.balanceOf(ALICE), 315.25e18, 1 days);
+        assertApproxEqAbs(p.rewardDust(), 654.75e18, 1 days);
+        skip(10 days); // the dust goes back to alice, the only staker, at her next claim
         _claim(p, ALICE);
-        _unstake(p, ALICE, 1e18);
+        assertApproxEqAbs(reward.balanceOf(ALICE), 970e18, 1 days);
+    }
+
+    function test_unvestedGoesToOtherStakers() external {
+        FanbaseERC20Pool p = _pool(address(stake), address(reward), 0, 10 days);
+        _stake(p, ALICE, 1e18);
+        _stake(p, BOB, 1e18);
+        _fund(p, reward, 1000e18, 1 days);
+        skip(1 days);
+        _unstake(p, BOB, 1e18); // bob earned 485, 10% vested
+        _claim(p, BOB);
+        assertApproxEqAbs(reward.balanceOf(BOB), 48.5e18, 1 days);
         skip(10 days);
+        _claim(p, ALICE); // her 485 plus bob's unvested 436.5
+        assertApproxEqAbs(reward.balanceOf(ALICE), 921.5e18, 1 days);
+    }
+
+    function test_unstakeTakesLastStakeFirst() external {
+        FanbaseERC20Pool p = _pool(address(stake), address(reward), 0, 10 days);
+        _stake(p, ALICE, 2e18);
+        skip(5 days);
+        _stake(p, ALICE, 1e18);
+        _unstake(p, ALICE, 1e18);
+        assertEq(p.stakeCount(ALICE), 1);
+        FanbaseStakingPool.Stake memory s = p.stakeAt(ALICE, 0);
+        assertEq(s.shares, 2e18);
+        assertEq(s.timestamp, block.timestamp - 5 days);
+        _unstake(p, ALICE, 1e18); // partial
+        assertEq(p.stakeAt(ALICE, 0).shares, 1e18);
+    }
+
+    function test_claimJoinsStakes() external {
+        FanbaseERC20Pool p = _pool(address(stake), address(reward), 0, 10 days);
+        _stake(p, ALICE, 1e18);
+        skip(1 days);
+        _stake(p, ALICE, 2e18);
         _claim(p, ALICE);
-        assertApproxEqAbs(reward.balanceOf(ALICE), 970e18, 1);
+        assertEq(p.stakeCount(ALICE), 1);
+        assertEq(p.stakeAt(ALICE, 0).shares, 3e18);
+        assertEq(p.stakeAt(ALICE, 0).timestamp, block.timestamp);
+    }
+
+    function test_vestingChecks() external {
+        vm.expectRevert("FSP: bad vesting start");
+        _pool(address(stake), address(reward), 1e18 + 1, 10 days);
+        vm.expectRevert("FSP: vesting too long");
+        _pool(address(stake), address(reward), 0, 365 days + 1);
+        _pool(address(stake), address(reward), 1e18, 365 days);
     }
 }
 
@@ -583,7 +534,7 @@ contract FanbaseERC721PoolTest is StakingBase {
         nft = new Nft721();
         reward = new Token(18);
         vm.prank(CREATOR);
-        pool = FanbaseERC721Pool(factory.createERC721Pool(address(nft), address(reward), 0, ""));
+        pool = FanbaseERC721Pool(factory.createERC721Pool(address(nft), address(reward), 0, 0, ""));
         for (uint256 i = 1; i <= 3; ++i) nft.mint(ALICE, i);
         nft.mint(BOB, 4);
         vm.prank(ALICE);
@@ -605,7 +556,7 @@ contract FanbaseERC721PoolTest is StakingBase {
         _fund(pool, reward, 300e18, 1 days);
         skip(1 days);
         _claim(pool, ALICE);
-        assertApproxEqAbs(reward.balanceOf(ALICE), 194e18, 1);
+        assertApproxEqAbs(reward.balanceOf(ALICE), 194e18, 2 days); // the rate is rounded down per second
 
         vm.prank(ALICE);
         pool.unstake(_ids(2));
@@ -636,7 +587,7 @@ contract FanbaseERC721PoolTest is StakingBase {
         FakeNft721 fake = new FakeNft721();
         fake.mint(ALICE, 1);
         vm.prank(CREATOR);
-        FanbaseERC721Pool p = FanbaseERC721Pool(factory.createERC721Pool(address(fake), address(reward), 0, ""));
+        FanbaseERC721Pool p = FanbaseERC721Pool(factory.createERC721Pool(address(fake), address(reward), 0, 0, ""));
         vm.prank(ALICE);
         vm.expectRevert("FSP: not received");
         p.stake(_ids(1));
@@ -659,7 +610,7 @@ contract FanbaseERC1155PoolTest is StakingBase {
         nft = new Nft1155();
         reward = new Token(18);
         vm.prank(CREATOR);
-        pool = FanbaseERC1155Pool(factory.createERC1155Pool(address(nft), _ids(1, 2), address(reward), 0, ""));
+        pool = FanbaseERC1155Pool(factory.createERC1155Pool(address(nft), _ids(1, 2), address(reward), 0, 0, ""));
         nft.mint(ALICE, 1, 10);
         nft.mint(ALICE, 2, 10);
         nft.mint(ALICE, 3, 10);
@@ -715,7 +666,7 @@ contract FanbaseERC1155PoolTest is StakingBase {
         _fund(pool, reward, 100e18, 1 days);
         skip(1 days);
         _claim(pool, ALICE);
-        assertApproxEqAbs(reward.balanceOf(ALICE), 97e18, 1);
+        assertApproxEqAbs(reward.balanceOf(ALICE), 97e18, 1 days); // the rate is rounded down per second
     }
 }
 
@@ -767,12 +718,6 @@ contract PoolHandler is Test {
         pool.fund(amount, bound(duration, 1, 60 days));
     }
 
-    function withdrawUnallocated() external {
-        if (pool.unallocated() == 0) return;
-        vm.prank(creator);
-        pool.withdrawUnallocated();
-    }
-
     function warp(uint256 s) external {
         skip(bound(s, 1, 10 days));
     }
@@ -790,31 +735,39 @@ contract FanbaseStakingInvariantsTest is StakingBase {
         _factory();
         token = new Token(18);
         vm.prank(CREATOR);
-        pool = FanbaseERC20Pool(factory.createERC20Pool(address(token), address(token), 3 days, ""));
+        pool = FanbaseERC20Pool(factory.createERC20Pool(address(token), address(token), 0.2e18, 3 days, ""));
         handler = new PoolHandler(pool, token, CREATOR);
         targetContract(address(handler));
     }
 
-    /// the pool holds what it owes, and nothing more than fractions of a unit is lost (S5):
-    /// below one unit per staker, one for the owner and one for the rest of the period
+    /// the pool holds every stake plus everything it owes: kept rewards, the full (not yet vested)
+    /// reward of every stake, unvested reward waiting for a staker, and the rest of the period
     function invariant_solvent() external view {
-        uint256 owedScaled;
-        if (block.timestamp < pool.periodFinish()) {
-            owedScaled = (pool.periodFinish() - block.timestamp) * pool.rewardRate();
-        }
-        // accrued since the last update and not yet split: the part no staker earns goes to the owner
-        uint256 accrued = (pool.lastTimeRewardApplicable() - pool.lastUpdate()) * pool.rewardRate();
-        owedScaled += pool.unallocatedDust() + (pool.totalShares() == 0 ? accrued : accrued % pool.totalShares());
-        uint256 owed = pool.unallocated();
+        uint256 rps = pool.rewardPerShare();
+        uint256 owed;
         for (uint256 i; i < 3; ++i) {
             address u = handler.users(i);
-            (uint256 locked, , ) = pool.vesting(u);
-            owed += pool.earned(u) + locked;
+            owed += pool.rewards(u);
+            for (uint256 j; j < pool.stakeCount(u); ++j) {
+                FanbaseStakingPool.Stake memory st = pool.stakeAt(u, j);
+                owed += ((rps - st.rewardTally) * st.shares) / 1e18;
+            }
         }
-        uint256 need = pool.totalShares() + owed + owedScaled / pool.PRECISION();
-        uint256 bal = token.balanceOf(address(pool));
-        assertGe(bal, need);
-        assertLe(bal - need, 5);
+        if (pool.totalShares() == 0) owed += pool.rewardDust();
+        if (block.timestamp < pool.periodFinish()) {
+            owed += (pool.periodFinish() - block.timestamp) * pool.rewardRate();
+        }
+        assertGe(token.balanceOf(address(pool)), pool.totalShares() + owed);
+    }
+
+    /// every user's shares are exactly the sum of their stakes
+    function invariant_stakesAddUp() external view {
+        for (uint256 i; i < 3; ++i) {
+            address u = handler.users(i);
+            uint256 sum;
+            for (uint256 j; j < pool.stakeCount(u); ++j) sum += pool.stakeAt(u, j).shares;
+            assertEq(sum, pool.shares(u));
+        }
     }
 
     function invariant_sharesAddUp() external view {

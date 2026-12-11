@@ -13,11 +13,11 @@ Staking pools for Fanbase. Anyone creates a pool in `FanbaseStakingFactory`, fun
 
 ## How a pool works
 
-- The reward math follows Synthetix StakingRewards: a reward-per-share accumulator, scaled by 1e36 and allowed to wrap around like Uniswap V3 `feeGrowthGlobal`, so tokens with 0 to 18 decimals lose nothing and the math cannot overflow.
+- The reward math is Synthetix StakingRewards: reward per second and a reward-per-share accumulator scaled by 1e18. As in Synthetix, amounts are rounded down: a reward smaller than its duration in seconds pays nothing, and low-decimal rewards on large stakes lose a few percent.
 - `stake` and `unstake` never call the reward token, so a stake can always be taken back, even if the reward token is paused or broken.
-- `claim` pays the earned reward. If the creator set a vesting period (0 to 365 days), the claimed reward goes into vesting and is released linearly; a new claim moves the end to the weighted average of the old end and a full new period. Unstaking does not cancel vesting.
+- Vesting is GYSR ERC20FriendlyRewardModule vesting. Every stake keeps its time. Its reward is multiplied by a coefficient that grows linearly from `vestingStart` (share paid at once) to 100% over `vestingPeriod` (0 to 365 days), both set by the creator. The unvested part goes back to the remaining stakers. `claim` pays the vested reward and restarts the time of the stakes; `unstake` takes the last stakes first and keeps their vested reward until `claim`.
 - The creator calls `fund(amount, duration)` (up to 5 years). The reward is spread evenly from now; what is left of the current period is spread over the new one. The factory funding fee (3% at deploy) is taken from the received amount and sent to the treasury.
-- Reward of time when nobody staked, and rounding remainders, stay with the creator: `withdrawUnallocated`.
+- As in Synthetix, reward of time when nobody staked stays in the pool.
 - The pool name is set at creation and kept only in the `PoolCreated` event.
 - Tokens whose balance changes by itself (rebasing) are not supported as stake.
 

@@ -20,11 +20,12 @@ contract FanbaseERC1155Pool is FanbaseStakingPool, IERC1155Receiver {
         address stakingToken_,
         uint256[] calldata ids,
         address rewardToken_,
+        uint256 vestingStart_,
         uint256 vestingPeriod_
     ) external initializer {
         require(stakingToken_.code.length > 0, "FSP: stake not a contract");
         require(ids.length > 0 && ids.length <= MAX_IDS, "FSP: bad id list");
-        _initPool(owner_, rewardToken_, vestingPeriod_);
+        _initPool(owner_, rewardToken_, vestingStart_, vestingPeriod_);
         stakingToken = IERC1155(stakingToken_);
         for (uint256 i; i < ids.length; ++i) {
             require(!isAllowedId[ids[i]], "FSP: duplicate id");
@@ -39,7 +40,7 @@ contract FanbaseERC1155Pool is FanbaseStakingPool, IERC1155Receiver {
 
     function stake(uint256[] calldata ids, uint256[] calldata amounts) external nonReentrant {
         require(ids.length == amounts.length, "FSP: length mismatch");
-        _update(msg.sender);
+        _update();
         uint256 total;
         for (uint256 i; i < ids.length; ++i) {
             (uint256 id, uint256 amount) = (ids[i], amounts[i]);
@@ -55,7 +56,7 @@ contract FanbaseERC1155Pool is FanbaseStakingPool, IERC1155Receiver {
 
     function unstake(uint256[] calldata ids, uint256[] calldata amounts) external nonReentrant {
         require(ids.length == amounts.length, "FSP: length mismatch");
-        _update(msg.sender);
+        _update();
         uint256 total;
         for (uint256 i; i < ids.length; ++i) {
             require(staked[msg.sender][ids[i]] >= amounts[i], "FSP: more than staked");

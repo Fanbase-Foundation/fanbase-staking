@@ -14,22 +14,23 @@ contract FanbaseERC20Pool is FanbaseStakingPool {
         address owner_,
         address stakingToken_,
         address rewardToken_,
+        uint256 vestingStart_,
         uint256 vestingPeriod_
     ) external initializer {
         require(stakingToken_.code.length > 0, "FSP: stake not a contract");
-        _initPool(owner_, rewardToken_, vestingPeriod_);
+        _initPool(owner_, rewardToken_, vestingStart_, vestingPeriod_);
         stakingToken = IERC20(stakingToken_);
     }
 
     function stake(uint256 amount) external nonReentrant {
-        _update(msg.sender);
+        _update();
         uint256 before = stakingToken.balanceOf(address(this));
         stakingToken.safeTransferFrom(msg.sender, address(this), amount);
         _addShares(msg.sender, stakingToken.balanceOf(address(this)) - before);
     }
 
     function unstake(uint256 amount) external nonReentrant {
-        _update(msg.sender);
+        _update();
         _removeShares(msg.sender, amount);
         stakingToken.safeTransfer(msg.sender, amount);
     }

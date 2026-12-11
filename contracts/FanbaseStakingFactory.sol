@@ -36,6 +36,7 @@ contract FanbaseStakingFactory is IFanbaseStakingFactory, Ownable {
         address indexed creator,
         address indexed stakingToken,
         address rewardToken,
+        uint256 vestingStart,
         uint256 vestingPeriod,
         string name
     );
@@ -60,27 +61,31 @@ contract FanbaseStakingFactory is IFanbaseStakingFactory, Ownable {
         _transferOwnership(admin);
     }
 
+    /// @param vestingStart part of the reward a new stake gets at once, of 1e18 (1e18 = no vesting)
+    /// @param vestingPeriod seconds until a stake gets its full reward (0 = no vesting)
     /// @param name pool name shown on the site; kept only in the event
     function createERC20Pool(
         address stakingToken,
         address rewardToken,
+        uint256 vestingStart,
         uint256 vestingPeriod,
         string calldata name
     ) external returns (address pool) {
         pool = _clone(erc20Template);
-        FanbaseERC20Pool(pool).initialize(msg.sender, stakingToken, rewardToken, vestingPeriod);
-        emit PoolCreated(pool, Kind.ERC20, msg.sender, stakingToken, rewardToken, vestingPeriod, name);
+        FanbaseERC20Pool(pool).initialize(msg.sender, stakingToken, rewardToken, vestingStart, vestingPeriod);
+        emit PoolCreated(pool, Kind.ERC20, msg.sender, stakingToken, rewardToken, vestingStart, vestingPeriod, name);
     }
 
     function createERC721Pool(
         address stakingToken,
         address rewardToken,
+        uint256 vestingStart,
         uint256 vestingPeriod,
         string calldata name
     ) external returns (address pool) {
         pool = _clone(erc721Template);
-        FanbaseERC721Pool(pool).initialize(msg.sender, stakingToken, rewardToken, vestingPeriod);
-        emit PoolCreated(pool, Kind.ERC721, msg.sender, stakingToken, rewardToken, vestingPeriod, name);
+        FanbaseERC721Pool(pool).initialize(msg.sender, stakingToken, rewardToken, vestingStart, vestingPeriod);
+        emit PoolCreated(pool, Kind.ERC721, msg.sender, stakingToken, rewardToken, vestingStart, vestingPeriod, name);
     }
 
     /// @param ids ids of equal value that can be staked, at most 100
@@ -88,12 +93,13 @@ contract FanbaseStakingFactory is IFanbaseStakingFactory, Ownable {
         address stakingToken,
         uint256[] calldata ids,
         address rewardToken,
+        uint256 vestingStart,
         uint256 vestingPeriod,
         string calldata name
     ) external returns (address pool) {
         pool = _clone(erc1155Template);
-        FanbaseERC1155Pool(pool).initialize(msg.sender, stakingToken, ids, rewardToken, vestingPeriod);
-        emit PoolCreated(pool, Kind.ERC1155, msg.sender, stakingToken, rewardToken, vestingPeriod, name);
+        FanbaseERC1155Pool(pool).initialize(msg.sender, stakingToken, ids, rewardToken, vestingStart, vestingPeriod);
+        emit PoolCreated(pool, Kind.ERC1155, msg.sender, stakingToken, rewardToken, vestingStart, vestingPeriod, name);
     }
 
     function poolCount() external view returns (uint256) {

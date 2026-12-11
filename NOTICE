@@ -2,7 +2,9 @@ Fanbase Staking
 Copyright (c) 2026 Fanbase
 
 The staking pools are Fanbase code. Their reward math follows the model of
-Synthetix StakingRewards (https://github.com/Synthetixio/synthetix, MIT License).
+Synthetix StakingRewards (https://github.com/Synthetixio/synthetix, MIT License),
+and their vesting follows GYSR ERC20FriendlyRewardModule (https://github.com/gysr-io/core,
+Copyright (c) 2020-2023 gysr-io, MIT License).
 FanbaseTimelock is OpenZeppelin TimelockController under the Fanbase name.
 
 It uses OpenZeppelin Contracts v4.8.3 (MIT License).
