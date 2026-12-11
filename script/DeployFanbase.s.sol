@@ -4,13 +4,7 @@ pragma solidity 0.8.18;
 import "forge-std/Script.sol";
 import "../contracts/FanbaseTimelock.sol";
 
-import "../contracts/Configuration.sol";
-import "../contracts/PoolFactory.sol";
-import "../contracts/ERC20StakingModuleFactory.sol";
-import "../contracts/ERC721StakingModuleFactory.sol";
-import "../contracts/ERC1155StakingModuleFactory.sol";
-import "../contracts/ERC20CompetitiveRewardModuleFactory.sol";
-import "../contracts/ERC20FriendlyRewardModuleFactory.sol";
+import "../contracts/FanbaseStakingFactory.sol";
 
 // minimal interfaces for contracts built in the sibling repos with other compilers
 interface IFnbswapFactory20Admin {
@@ -44,7 +38,7 @@ interface ITokenInfo {
 /**
  * @title Fanbase deployment
  *
- * @notice deploys all 11 Fanbase contracts in one run, hands every right to
+ * @notice deploys all 8 Fanbase contracts in one run, hands every right to
  * one FanbaseTimelock run by the client Safe, then checks that the
  * deployer kept nothing.
  *
@@ -54,10 +48,9 @@ interface ITokenInfo {
  *
  * Inputs (environment):
  *   FANBASE_CHAIN_ID  chain id the run is meant for (guards the wrong network)
- *   FANBASE_WFNB      WFNB token of this network (the GYSR bonus token)
  *   FANBASE_WETH      wrapped native token of this network
  *   FANBASE_SAFE      client Safe: proposes, executes and cancels in the Timelock
- *   FANBASE_TREASURY  receives the pool spend fee and the swap protocol fee
+ *   FANBASE_TREASURY  receives the pool funding fee, the NFT platform fee and the swap protocol fee
  *
  * The deployer key is never read here: pass it to forge script with
  * --account (keystore) or --ledger. Always broadcast with --slow, so that
@@ -70,8 +63,8 @@ interface ITokenInfo {
 contract DeployFanbase is Script {
     // decisions recorded in PLAN.md
     uint256 public constant TIMELOCK_DELAY = 2 days;
-    uint96 public constant POOL_SPEND_FEE = 0.2e18; // 20% of vested WFNB spent as GYSR
-    bytes32 public constant SPEND_FEE_KEY = keccak256("gysr.core.pool.spend.fee");
+    // staking pool funding fee per 10000: 3%, like Merkl (PLAN.md)
+    uint256 public constant POOL_FUNDING_FEE = 300;
 
     // pair init code hash hard-coded in FanbaseV2Library.pairFor (fanbase-swap)
     bytes32 public constant PAIR_INIT_CODE_HASH =
@@ -95,7 +88,6 @@ contract DeployFanbase is Script {
     uint256 public constant SAFE_OWNERS = 3;
 
     struct Params {
-        address wfnb;
         address weth;
         address safe;
         address treasury;
@@ -103,13 +95,10 @@ contract DeployFanbase is Script {
 
     struct Deployment {
         FanbaseTimelock timelock;
-        Configuration config;
-        PoolFactory poolFactory;
-        address erc20Staking;
-        address erc721Staking;
-        address erc1155Staking;
-        address competitiveReward;
-        address friendlyReward;
+        FanbaseStakingFactory stakingFactory;
+        address erc20Pool;
+        address erc721Pool;
+        address erc1155Pool;
         address nftFactory;
         address swapFactory;
         address swapRouter;
@@ -144,7 +133,6 @@ contract DeployFanbase is Script {
     function _envParams() internal view returns (Params memory p) {
         require(block.chainid == vm.envUint("FANBASE_CHAIN_ID"), "wrong network");
         p = Params({
-            wfnb: vm.envAddress("FANBASE_WFNB"),
             weth: vm.envAddress("FANBASE_WETH"),
             safe: vm.envAddress("FANBASE_SAFE"),
             treasury: vm.envAddress("FANBASE_TREASURY")
@@ -175,27 +163,19 @@ contract DeployFanbase is Script {
         );
         address timelock = address(d.timelock);
 
-        // staking
-        d.config = new Configuration();
-        d.config.setAddressUint96(SPEND_FEE_KEY, p.treasury, POOL_SPEND_FEE);
-        d.poolFactory = new PoolFactory(p.wfnb, address(d.config));
-
-        d.erc20Staking = address(new ERC20StakingModuleFactory());
-        d.erc721Staking = address(new ERC721StakingModuleFactory());
-        d.erc1155Staking = address(new ERC1155StakingModuleFactory());
-        d.competitiveReward = address(new ERC20CompetitiveRewardModuleFactory());
-        d.friendlyReward = address(new ERC20FriendlyRewardModuleFactory());
-
-        d.poolFactory.setWhitelist(d.erc20Staking, 1);
-        d.poolFactory.setWhitelist(d.erc721Staking, 1);
-        d.poolFactory.setWhitelist(d.erc1155Staking, 1);
-        d.poolFactory.setWhitelist(d.competitiveReward, 2);
-        d.poolFactory.setWhitelist(d.friendlyReward, 2);
-
-        d.config.transferControl(timelock);
-        d.config.transferOwnership(timelock);
-        d.poolFactory.transferControl(timelock);
-        d.poolFactory.transferOwnership(timelock);
+        // staking: three pool templates and the factory that clones them;
+        // the Timelock owns the factory, the funding fee goes to the treasury
+        d.erc20Pool = address(new FanbaseERC20Pool());
+        d.erc721Pool = address(new FanbaseERC721Pool());
+        d.erc1155Pool = address(new FanbaseERC1155Pool());
+        d.stakingFactory = new FanbaseStakingFactory(
+            timelock,
+            d.erc20Pool,
+            d.erc721Pool,
+            d.erc1155Pool,
+            p.treasury,
+            POOL_FUNDING_FEE
+        );
 
         // NFT exchange: the Timelock is the factory admin from the start,
         // the platform fee goes to the treasury
@@ -246,21 +226,17 @@ contract DeployFanbase is Script {
         _noTimelockRole(t, deployer);
 
         // staking
-        require(d.config.owner() == timelock, "config owner");
-        require(d.config.controller() == timelock, "config controller");
-        (address feeTo, uint256 fee) = d.config.getAddressUint96(SPEND_FEE_KEY);
-        require(feeTo == p.treasury && fee == POOL_SPEND_FEE, "spend fee");
-        require(d.poolFactory.owner() == timelock, "pool factory owner");
-        require(d.poolFactory.controller() == timelock, "pool factory controller");
+        FanbaseStakingFactory sf = d.stakingFactory;
+        require(sf.owner() == timelock, "staking factory owner");
+        (address poolFeeTo, uint256 poolFee) = sf.fundingFeeInfo();
+        require(poolFeeTo == p.treasury && poolFee == POOL_FUNDING_FEE, "pool funding fee");
         require(
-            uint256(d.poolFactory.whitelist(d.erc20Staking)) == 1 &&
-                uint256(d.poolFactory.whitelist(d.erc721Staking)) == 1 &&
-                uint256(d.poolFactory.whitelist(d.erc1155Staking)) == 1 &&
-                uint256(d.poolFactory.whitelist(d.competitiveReward)) == 2 &&
-                uint256(d.poolFactory.whitelist(d.friendlyReward)) == 2,
-            "whitelist"
+            sf.erc20Template() == d.erc20Pool &&
+                sf.erc721Template() == d.erc721Pool &&
+                sf.erc1155Template() == d.erc1155Pool,
+            "templates"
         );
-        if (fresh) require(d.poolFactory.count() == 0, "pools");
+        if (fresh) require(sf.poolCount() == 0, "pools");
 
         // NFT exchange
         IFnbswapFactory20Admin n = IFnbswapFactory20Admin(d.nftFactory);
@@ -280,21 +256,16 @@ contract DeployFanbase is Script {
 
         // the code on chain is our build (contracts without immutables)
         _sameCode(timelock, "FanbaseTimelock.sol:FanbaseTimelock");
-        _sameCode(address(d.config), "Configuration.sol:Configuration");
-        _sameCode(d.erc20Staking, "ERC20StakingModuleFactory.sol:ERC20StakingModuleFactory");
-        _sameCode(d.erc721Staking, "ERC721StakingModuleFactory.sol:ERC721StakingModuleFactory");
-        _sameCode(d.erc1155Staking, "ERC1155StakingModuleFactory.sol:ERC1155StakingModuleFactory");
-        _sameCode(d.competitiveReward, "ERC20CompetitiveRewardModuleFactory.sol:ERC20CompetitiveRewardModuleFactory");
-        _sameCode(d.friendlyReward, "ERC20FriendlyRewardModuleFactory.sol:ERC20FriendlyRewardModuleFactory");
+        _sameCode(address(sf), "FanbaseStakingFactory.sol:FanbaseStakingFactory");
+        _sameCode(d.erc20Pool, "FanbaseERC20Pool.sol:FanbaseERC20Pool");
+        _sameCode(d.erc721Pool, "FanbaseERC721Pool.sol:FanbaseERC721Pool");
+        _sameCode(d.erc1155Pool, "FanbaseERC1155Pool.sol:FanbaseERC1155Pool");
         _sameCode(d.nftFactory, NFT_FACTORY);
         _sameCode(d.swapFactory, SWAP_FACTORY);
 
         // the deployer kept nothing
         require(
-            d.config.owner() != deployer &&
-                d.config.controller() != deployer &&
-                d.poolFactory.owner() != deployer &&
-                d.poolFactory.controller() != deployer &&
+            sf.owner() != deployer &&
                 n.getOwner() != deployer &&
                 f.feeToSetter() != deployer,
             "deployer kept a right"
@@ -312,7 +283,6 @@ contract DeployFanbase is Script {
     }
 
     function _checkParams(Params memory p, address deployer) internal view {
-        require(p.wfnb.code.length > 0, "WFNB has no code");
         require(p.weth.code.length > 0, "WETH has no code");
         require(p.safe.code.length > 0, "Safe has no code");
         require(p.treasury != address(0), "treasury");
@@ -322,11 +292,7 @@ contract DeployFanbase is Script {
         );
         // no address used in two roles by mistake
         require(
-            p.wfnb != p.weth &&
-                p.safe != p.wfnb &&
-                p.safe != p.weth &&
-                p.treasury != p.wfnb &&
-                p.treasury != p.weth,
+            p.safe != p.weth && p.treasury != p.weth && p.safe != p.treasury,
             "same address in two roles"
         );
         // the Safe really is a 2 of 3 Safe; admin power given to anything else is lost
@@ -360,13 +326,10 @@ contract DeployFanbase is Script {
         string memory k = "deployment";
         vm.serializeAddress(k, "deployer", deployer);
         vm.serializeAddress(k, "FanbaseTimelock", address(d.timelock));
-        vm.serializeAddress(k, "Configuration", address(d.config));
-        vm.serializeAddress(k, "PoolFactory", address(d.poolFactory));
-        vm.serializeAddress(k, "ERC20StakingModuleFactory", d.erc20Staking);
-        vm.serializeAddress(k, "ERC721StakingModuleFactory", d.erc721Staking);
-        vm.serializeAddress(k, "ERC1155StakingModuleFactory", d.erc1155Staking);
-        vm.serializeAddress(k, "ERC20CompetitiveRewardModuleFactory", d.competitiveReward);
-        vm.serializeAddress(k, "ERC20FriendlyRewardModuleFactory", d.friendlyReward);
+        vm.serializeAddress(k, "FanbaseStakingFactory", address(d.stakingFactory));
+        vm.serializeAddress(k, "FanbaseERC20Pool", d.erc20Pool);
+        vm.serializeAddress(k, "FanbaseERC721Pool", d.erc721Pool);
+        vm.serializeAddress(k, "FanbaseERC1155Pool", d.erc1155Pool);
         vm.serializeAddress(k, "FnbswapFactory20", d.nftFactory);
         vm.serializeAddress(k, "FanbaseV2Factory", d.swapFactory);
         string memory json = vm.serializeAddress(k, "FanbaseV2Router02", d.swapRouter);
@@ -378,13 +341,10 @@ contract DeployFanbase is Script {
         string memory json = vm.readFile(_deploymentsFile());
         deployer = vm.parseJsonAddress(json, ".deployer");
         d.timelock = FanbaseTimelock(payable(vm.parseJsonAddress(json, ".FanbaseTimelock")));
-        d.config = Configuration(vm.parseJsonAddress(json, ".Configuration"));
-        d.poolFactory = PoolFactory(vm.parseJsonAddress(json, ".PoolFactory"));
-        d.erc20Staking = vm.parseJsonAddress(json, ".ERC20StakingModuleFactory");
-        d.erc721Staking = vm.parseJsonAddress(json, ".ERC721StakingModuleFactory");
-        d.erc1155Staking = vm.parseJsonAddress(json, ".ERC1155StakingModuleFactory");
-        d.competitiveReward = vm.parseJsonAddress(json, ".ERC20CompetitiveRewardModuleFactory");
-        d.friendlyReward = vm.parseJsonAddress(json, ".ERC20FriendlyRewardModuleFactory");
+        d.stakingFactory = FanbaseStakingFactory(vm.parseJsonAddress(json, ".FanbaseStakingFactory"));
+        d.erc20Pool = vm.parseJsonAddress(json, ".FanbaseERC20Pool");
+        d.erc721Pool = vm.parseJsonAddress(json, ".FanbaseERC721Pool");
+        d.erc1155Pool = vm.parseJsonAddress(json, ".FanbaseERC1155Pool");
         d.nftFactory = vm.parseJsonAddress(json, ".FnbswapFactory20");
         d.swapFactory = vm.parseJsonAddress(json, ".FanbaseV2Factory");
         d.swapRouter = vm.parseJsonAddress(json, ".FanbaseV2Router02");
@@ -401,15 +361,12 @@ contract DeployFanbase is Script {
         require(addr != address(0), artifact);
     }
 
-    function _log(Deployment memory d) internal view {
+    function _log(Deployment memory d) internal pure {
         console.log("FanbaseTimelock", address(d.timelock));
-        console.log("Configuration", address(d.config));
-        console.log("PoolFactory", address(d.poolFactory));
-        console.log("ERC20StakingModuleFactory", d.erc20Staking);
-        console.log("ERC721StakingModuleFactory", d.erc721Staking);
-        console.log("ERC1155StakingModuleFactory", d.erc1155Staking);
-        console.log("ERC20CompetitiveRewardModuleFactory", d.competitiveReward);
-        console.log("ERC20FriendlyRewardModuleFactory", d.friendlyReward);
+        console.log("FanbaseStakingFactory", address(d.stakingFactory));
+        console.log("FanbaseERC20Pool", d.erc20Pool);
+        console.log("FanbaseERC721Pool", d.erc721Pool);
+        console.log("FanbaseERC1155Pool", d.erc1155Pool);
         console.log("FnbswapFactory20", d.nftFactory);
         console.log("FanbaseV2Factory", d.swapFactory);
         console.log("FanbaseV2Router02", d.swapRouter);

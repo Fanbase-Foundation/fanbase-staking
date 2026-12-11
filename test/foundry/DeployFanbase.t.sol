@@ -2,13 +2,16 @@
 pragma solidity 0.8.18;
 
 import "forge-std/Test.sol";
-import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import "@openzeppelin/contracts/token/ERC1155/ERC1155.sol";
 
 import "../../script/DeployFanbase.s.sol";
-import "../../contracts/Pool.sol";
-import "../../contracts/ERC20FriendlyRewardModule.sol";
-import "../../contracts/test/TestERC20.sol";
+
+contract TestToken is ERC20("Test", "TST") {
+    constructor() {
+        _mint(msg.sender, 1e30);
+    }
+}
 
 interface IWETH {
     function deposit() external payable;
@@ -102,7 +105,7 @@ contract DeployFanbaseTest is Test, DeployFanbase {
         safe = new SafeStandIn();
         wfnb = new TestToken();
         weth = deployCode("../fanbase-swap/periphery/out/WETH9.sol/WETH9.json");
-        p = DeployFanbase.Params(address(wfnb), weth, address(safe), treasury);
+        p = DeployFanbase.Params(weth, address(safe), treasury);
 
         // inside a forge script every call goes out from the deployer wallet;
         // the prank reproduces that for the internal deploy() call
@@ -117,11 +120,10 @@ contract DeployFanbaseTest is Test, DeployFanbase {
         this.check(d, p, deployer);
     }
 
-    function test_elevenContractsWithCode() public {
-        address[11] memory all = [
-            address(d.timelock), address(d.config), address(d.poolFactory),
-            d.erc20Staking, d.erc721Staking, d.erc1155Staking,
-            d.competitiveReward, d.friendlyReward,
+    function test_eightContractsWithCode() public view {
+        address[8] memory all = [
+            address(d.timelock), address(d.stakingFactory),
+            d.erc20Pool, d.erc721Pool, d.erc1155Pool,
             d.nftFactory, d.swapFactory, d.swapRouter
         ];
         for (uint256 i; i < all.length; ++i) {
@@ -154,38 +156,28 @@ contract DeployFanbaseTest is Test, DeployFanbase {
 
     function test_wethMustBeWeth() public {
         DeployFanbase.Params memory bad = p;
-        bad.weth = address(wfnb);
-        vm.expectRevert(bytes("same address in two roles"));
-        this.deploy(bad, deployer);
-
-        bad.weth = address(new TestToken()); // some other token
+        bad.weth = address(wfnb); // some other token
         vm.expectRevert(bytes("WETH is not WETH"));
         this.deploy(bad, deployer);
     }
 
-    function test_treasuryCannotBeAToken() public {
+    function test_treasuryCannotBeWeth() public {
         DeployFanbase.Params memory bad = p;
-        bad.treasury = address(wfnb);
+        bad.treasury = weth;
         vm.expectRevert(bytes("same address in two roles"));
         this.deploy(bad, deployer);
     }
 
     function test_checkCatchesWrongCode() public {
         DeployFanbase.Deployment memory wrong = d;
-        wrong.erc1155Staking = d.erc721Staking; // e.g. a wrong factory wired in
-        // the whitelist check passes (both are type 1), the code check catches it
-        vm.expectRevert();
+        wrong.erc1155Pool = d.erc721Pool; // e.g. a wrong template saved
+        vm.expectRevert(bytes("templates"));
         this.check(wrong, p, deployer);
     }
 
     function test_verifyStillPassesAfterPoolsExist() public {
         _check(d, p, deployer, false);
-        d.poolFactory.create(
-            d.erc1155Staking,
-            d.friendlyReward,
-            abi.encode(address(new Multi1155(treasury)), _ids1()),
-            abi.encode(address(wfnb), uint256(1e18), uint256(0))
-        );
+        d.stakingFactory.createERC1155Pool(address(new Multi1155(treasury)), _ids1(), address(wfnb), 0, "");
         vm.expectRevert(bytes("pools"));
         this.check(d, p, deployer);
         _check(d, p, deployer, false);
@@ -207,12 +199,10 @@ contract DeployFanbaseTest is Test, DeployFanbase {
 
     function test_deployerCannotChangeAnything() public {
         vm.startPrank(deployer);
-        vm.expectRevert(bytes("oc2"));
-        d.poolFactory.setWhitelist(deployer, 1);
-        vm.expectRevert(bytes("oc2"));
-        d.config.setAddressUint96(SPEND_FEE_KEY, deployer, 1e18);
-        vm.expectRevert(bytes("oc1"));
-        d.config.transferOwnership(deployer);
+        vm.expectRevert(bytes("Ownable: caller is not the owner"));
+        d.stakingFactory.setFundingFee(deployer, 500);
+        vm.expectRevert(bytes("Ownable: caller is not the owner"));
+        d.stakingFactory.transferOwnership(deployer);
         vm.expectRevert(bytes("FanbaseV2: FORBIDDEN"));
         IFanbaseV2FactoryAdmin(d.swapFactory).setFeeTo(deployer);
         vm.stopPrank();
@@ -222,28 +212,26 @@ contract DeployFanbaseTest is Test, DeployFanbase {
 
     function test_safeChangesFeeOnlyAfterTwoDays() public {
         address newTreasury = makeAddr("newTreasury");
-        bytes memory call = abi.encodeCall(
-            Configuration.setAddressUint96,
-            (SPEND_FEE_KEY, newTreasury, uint96(0.2e18))
-        );
+        address target = address(d.stakingFactory);
+        bytes memory call = abi.encodeCall(FanbaseStakingFactory.setFundingFee, (newTreasury, 300));
         FanbaseTimelock t = d.timelock;
 
-        // the Safe cannot call the config directly
+        // the Safe cannot call the staking factory directly
         vm.expectRevert(bytes("safe call failed"));
-        safe.exec(address(d.config), call);
+        safe.exec(target, call);
 
         // shorter than 2 days is refused
         vm.expectRevert(bytes("safe call failed"));
         safe.exec(
             address(t),
-            abi.encodeCall(t.schedule, (address(d.config), 0, call, 0, 0, 1 days))
+            abi.encodeCall(t.schedule, (target, 0, call, 0, 0, 1 days))
         );
 
         safe.exec(
             address(t),
-            abi.encodeCall(t.schedule, (address(d.config), 0, call, 0, 0, 2 days))
+            abi.encodeCall(t.schedule, (target, 0, call, 0, 0, 2 days))
         );
-        bytes memory execute = abi.encodeCall(t.execute, (address(d.config), 0, call, 0, 0));
+        bytes memory execute = abi.encodeCall(t.execute, (target, 0, call, 0, 0));
         vm.expectRevert(bytes("safe call failed"));
         safe.exec(address(t), execute);
 
@@ -251,10 +239,10 @@ contract DeployFanbaseTest is Test, DeployFanbase {
         vm.warp(block.timestamp + 2 days);
         vm.prank(user);
         vm.expectRevert();
-        t.execute(address(d.config), 0, call, 0, 0);
+        t.execute(target, 0, call, 0, 0);
 
         safe.exec(address(t), execute);
-        (address feeTo, ) = d.config.getAddressUint96(SPEND_FEE_KEY);
+        (address feeTo, ) = d.stakingFactory.fundingFeeInfo();
         assertEq(feeTo, newTreasury);
     }
 
@@ -288,32 +276,26 @@ contract DeployFanbaseTest is Test, DeployFanbase {
         assertGt(IERC20(pair).balanceOf(treasury), 0, "protocol fee");
     }
 
-    function test_stakingPoolPaysSpendFeeToTreasury() public {
+    function test_stakingPoolPaysFundingFeeToTreasury() public {
         Multi1155 nft = new Multi1155(user);
-        Pool pool = Pool(
-            d.poolFactory.create(
-                d.erc1155Staking,
-                d.friendlyReward,
-                abi.encode(address(nft), _ids1()),
-                abi.encode(address(wfnb), uint256(1e18), uint256(0))
-            )
+        FanbaseERC1155Pool pool = FanbaseERC1155Pool(
+            d.stakingFactory.createERC1155Pool(address(nft), _ids1(), address(wfnb), 0, "Fans")
         );
-        ERC20FriendlyRewardModule rm = ERC20FriendlyRewardModule(pool.rewardModule());
-        wfnb.approve(address(rm), 1000e18);
-        rm.fund(1000e18, 10 days);
+        wfnb.approve(address(pool), 1000e18);
+        pool.fund(1000e18, 10 days);
+        assertEq(wfnb.balanceOf(treasury), 30e18);
 
-        wfnb.transfer(user, 100e18);
         vm.startPrank(user);
-        nft.setApprovalForAll(pool.stakingModule(), true);
-        wfnb.approve(address(pool), 10e18);
-        pool.stake(10, abi.encode(uint256(1)), abi.encode(uint256(10e18)));
-        // after the funding has fully unlocked (SC-07 case)
+        nft.setApprovalForAll(address(pool), true);
+        pool.stake(_ids1(), _ids1());
         vm.warp(block.timestamp + 20 days);
-        pool.unstake(10, abi.encode(uint256(1)), "");
+        pool.claim();
+        uint256[] memory ten = new uint256[](1);
+        ten[0] = 1;
+        pool.unstake(_ids1(), ten);
         vm.stopPrank();
 
-        // the 10 WFNB spent as bonus vest on unstake: 20% to the treasury
-        assertEq(wfnb.balanceOf(treasury), 2e18);
+        assertApproxEqAbs(wfnb.balanceOf(user), 970e18, 1);
         assertEq(nft.balanceOf(user, 1), 100);
     }
 

@@ -1,24 +1,25 @@
 # Fanbase Staking
 
-Staking pools for Fanbase, based on GYSR core v3.0.0 (https://github.com/gysr-io/core, tag `3.0.0`, audited by Dedaub in April 2023).
+Staking pools for Fanbase. Anyone creates a pool in `FanbaseStakingFactory`, funds it with an ERC-20 reward, and stakers share the reward by stake and time.
 
-## Changes from GYSR v3.0.0
+## Contracts
 
-- `ERC20FriendlyRewardModule`: fix for leftover weighted shares after split unstakes with a GYSR bonus. Without it, rewards unlocked while a pool is empty stay locked in the module (comment "Fanbase fix SC-05").
-- `ERC20FriendlyRewardModule`: rewards are computed from the same rounded-down weighted shares that are counted in the pool total. Without it, payouts could exceed the unlocked rewards, and after the funding ended the last unstake from a pool with few shares (NFT modules) reverted (comment "Fanbase fix SC-07").
-- `ERC20FriendlyRewardModule`: the remainder lost to integer division when rewards unlock is carried over to the next update instead of being dropped. Before, frequent `update` calls (open to anyone) could leave unlocked rewards credited to nobody, for example with a 6-decimal reward token (comment "Fanbase fix A3-01").
-- `ERC20BaseRewardModule`: a funding whose end does not fit in uint64 is rejected (`rm4`). Before, it froze the pool and the staked tokens forever, or a too long duration was silently cut to 0 (comment "Fanbase fix A3-02").
-- New `ERC1155StakingModule` and `ERC1155StakingModuleFactory`, modelled on the GYSR ERC721 module. One token id per call (`stakingdata = abi.encode(tokenId)`). The module pulls tokens itself, so call `setApprovalForAll(module, true)` on the token first.
-  - Module data: `abi.encode(address token, uint256[] ids)`. Only the listed ids (1 to 100, no duplicates) can be staked. Every unit of a listed id earns the same number of shares, so list ids of equal value only. A cheap id, or the LP tokens of an NFT exchange (also ERC-1155), would otherwise take most rewards.
-  - At most 1e24 units in one module (`MAX_TOTAL_STAKED`), so a freely mintable token cannot overflow the reward math and lock a pool.
+- `FanbaseStakingFactory` creates pools as clones (OpenZeppelin `Clones`, EIP-1167) of three templates and holds the funding fee. Its owner is the Timelock; the owner can change only the funding fee (at most 5%).
+- `FanbaseERC20Pool`: stake an ERC-20 token (WFNB, an LP token or any other). One unit is one share. The stake is counted by what the pool really received.
+- `FanbaseERC721Pool`: stake NFTs of one ERC-721 collection. One NFT is one share.
+- `FanbaseERC1155Pool`: stake chosen ids of one ERC-1155 collection. The creator lists 1 to 100 ids at creation; every unit of a listed id is one share, so list ids of equal value only.
+- `FanbaseStakingPool`: the reward logic shared by the three pools.
+- `FanbaseTimelock`: OpenZeppelin TimelockController 4.8.3 with no changes, only the Fanbase name.
 
-All other contracts are unchanged.
+## How a pool works
 
-## Notes
-
-- The GYSR bonus is paid in the token set as GYSR in `PoolFactory`, which for Fanbase is WFNB. The bonus formula is unchanged from GYSR v3.
-- Only pools listed by the Fanbase `PoolFactory` are official. Anyone can deploy contracts with the same code outside the factory.
-- Rewards that unlock while a pool has no stakes go to the first staker who enters, whatever the stake size (GYSR design). The pool creator should stake before the funding starts.
+- The reward math follows Synthetix StakingRewards: a reward-per-share accumulator, scaled by 1e36 and allowed to wrap around like Uniswap V3 `feeGrowthGlobal`, so tokens with 0 to 18 decimals lose nothing and the math cannot overflow.
+- `stake` and `unstake` never call the reward token, so a stake can always be taken back, even if the reward token is paused or broken.
+- `claim` pays the earned reward. If the creator set a vesting period (0 to 365 days), the claimed reward goes into vesting and is released linearly; a new claim moves the end to the weighted average of the old end and a full new period. Unstaking does not cancel vesting.
+- The creator calls `fund(amount, duration)` (up to 5 years). The reward is spread evenly from now; what is left of the current period is spread over the new one. The factory funding fee (3% at deploy) is taken from the received amount and sent to the treasury.
+- Reward of time when nobody staked, and rounding remainders, stay with the creator: `withdrawUnallocated`.
+- The pool name is set at creation and kept only in the `PoolCreated` event.
+- Tokens whose balance changes by itself (rebasing) are not supported as stake.
 
 ## Build and test
 
@@ -28,7 +29,7 @@ forge build
 forge test
 ```
 
-The compiler settings (solc 0.8.18, optimizer 10000 runs) match the upstream `hardhat.config.js`.
+solc 0.8.18, optimizer 10000 runs.
 
 ## License
 
@@ -39,7 +40,7 @@ MIT, see `LICENSE` and `NOTICE`.
 `script/DeployFanbase.s.sol` deploys all Fanbase contracts of one network in one run and hands every right to `FanbaseTimelock` (OpenZeppelin TimelockController 4.8.3 with no changes, 2-day delay) run by the client Safe. Build `fanbase-nft-swap`, `fanbase-swap/core` and `fanbase-swap/periphery` first; they must sit next to this repo.
 
 ```
-FANBASE_CHAIN_ID=... FANBASE_WFNB=... FANBASE_WETH=... FANBASE_SAFE=... FANBASE_TREASURY=... \
+FANBASE_CHAIN_ID=... FANBASE_WETH=... FANBASE_SAFE=... FANBASE_TREASURY=... \
 forge script script/DeployFanbase.s.sol --rpc-url <rpc> --account <keystore> --broadcast --slow
 ```
 

@@ -1,9 +1,7 @@
-# Foundry build for Fanbase. Compiler settings match the upstream hardhat.config.js (GYSR v3.0.0, audited build).
+# Foundry build for Fanbase staking and the Timelock.
 [profile.default]
 src = "contracts"
 test = "test/foundry"
-# GYSR helper contracts have functions named test* for their JS tests; they are not Foundry tests
-no_match_path = "contracts/*"
 out = "out"
 libs = ["lib"]
 solc_version = "0.8.18"
