@@ -20,12 +20,13 @@ contract FanbaseERC1155Pool is FanbaseStakingPool, IERC1155Receiver {
         address stakingToken_,
         uint256[] calldata ids,
         address rewardToken_,
+        uint256 rewardsDuration_,
         uint256 vestingStart_,
         uint256 vestingPeriod_
     ) external initializer {
         require(stakingToken_.code.length > 0, "FSP: stake not a contract");
         require(ids.length > 0 && ids.length <= MAX_IDS, "FSP: bad id list");
-        _initPool(owner_, rewardToken_, vestingStart_, vestingPeriod_);
+        _initPool(owner_, rewardToken_, rewardsDuration_, vestingStart_, vestingPeriod_);
         stakingToken = IERC1155(stakingToken_);
         for (uint256 i; i < ids.length; ++i) {
             require(!isAllowedId[ids[i]], "FSP: duplicate id");

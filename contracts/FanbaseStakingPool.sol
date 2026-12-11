@@ -3,11 +3,13 @@
 // Reward math as in Synthetix StakingRewards (MIT,
 // https://github.com/Uniswap/liquidity-staker/blob/master/contracts/StakingRewards.sol, a copy of the
 // Synthetix contract): reward per second, a reward-per-share accumulator scaled by 1e18, the leftover of
-// the current period added to a new funding, the balance check of notifyRewardAmount.
+// the current period added to a new funding over the same fixed rewardsDuration, the balance check of
+// notifyRewardAmount.
 // Vesting as in GYSR ERC20FriendlyRewardModule (MIT, https://github.com/gysr-io/core): every stake keeps
 // its time, its reward is multiplied by a coefficient that grows linearly from vestingStart to 100%
-// over vestingPeriod, the unvested part goes back to the remaining stakers, a claim restarts the time.
-// Fanbase changes: the owner funds with fund(amount, duration), which pulls the tokens and pays the
+// over vestingPeriod, the unvested part goes back to the remaining stakers, a claim restarts the time,
+// a stake cannot be redeemed in the block it was made.
+// Fanbase changes: the owner funds with fund(amount), which pulls the tokens and pays the
 // platform fee set in the factory; unstake never touches the reward token, the reward earned by the
 // unstaked shares is kept until claim.
 pragma solidity 0.8.18;
@@ -36,6 +38,7 @@ abstract contract FanbaseStakingPool is Initializable, ReentrancyGuard {
     address public factory;
     address public owner;
     IERC20 public rewardToken;
+    uint256 public rewardsDuration; // seconds every funding is spread over, fixed as in Synthetix
     uint256 public vestingStart; // part of the reward paid at once, of FULL_VESTING
     uint256 public vestingPeriod; // seconds until a stake earns its full reward
 
@@ -66,17 +69,22 @@ abstract contract FanbaseStakingPool is Initializable, ReentrancyGuard {
         _disableInitializers();
     }
 
-    function _initPool(address owner_, address rewardToken_, uint256 vestingStart_, uint256 vestingPeriod_)
-        internal
-        onlyInitializing
-    {
+    function _initPool(
+        address owner_,
+        address rewardToken_,
+        uint256 rewardsDuration_,
+        uint256 vestingStart_,
+        uint256 vestingPeriod_
+    ) internal onlyInitializing {
         require(owner_ != address(0), "FSP: zero owner");
         require(rewardToken_.code.length > 0, "FSP: reward not a contract");
+        require(rewardsDuration_ > 0 && rewardsDuration_ <= MAX_DURATION, "FSP: bad duration");
         require(vestingStart_ <= FULL_VESTING, "FSP: bad vesting start");
         require(vestingPeriod_ <= MAX_VESTING, "FSP: vesting too long");
         factory = msg.sender;
         owner = owner_;
         rewardToken = IERC20(rewardToken_);
+        rewardsDuration = rewardsDuration_;
         vestingStart = vestingStart_;
         vestingPeriod = vestingPeriod_;
         emit OwnershipTransferred(address(0), owner_);
@@ -154,11 +162,11 @@ abstract contract FanbaseStakingPool is Initializable, ReentrancyGuard {
     //
 
     /**
-     * @notice adds `amount` of reward spread evenly over `duration` seconds from now;
-     * what is left of the current period is spread over the new one too
+     * @notice adds `amount` of reward spread evenly over rewardsDuration from now;
+     * what is left of the current period is spread over the new one too, as in Synthetix
      */
-    function fund(uint256 amount, uint256 duration) external onlyOwner nonReentrant {
-        require(duration > 0 && duration <= MAX_DURATION, "FSP: bad duration");
+    function fund(uint256 amount) external onlyOwner nonReentrant {
+        uint256 duration = rewardsDuration;
         _update();
 
         uint256 before = rewardToken.balanceOf(address(this));
@@ -211,6 +219,7 @@ abstract contract FanbaseStakingPool is Initializable, ReentrancyGuard {
         Stake[] storage s = stakes[account];
         while (n > 0) {
             Stake storage last = s[s.length - 1];
+            require(last.timestamp < block.timestamp, "FSP: same block"); // GYSR frm3
             uint256 take = Math.min(n, last.shares);
             uint256 reward = _reward(take, last.rewardTally, rewardPerShareStored);
             uint256 v = (reward * vestingCoefficient(last.timestamp)) / FULL_VESTING;

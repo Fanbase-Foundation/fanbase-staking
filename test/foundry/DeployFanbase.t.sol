@@ -215,7 +215,7 @@ contract DeployFanbaseTest is Test, DeployFanbase {
 
     function test_verifyStillPassesAfterPoolsExist() public {
         _check(d, p, deployer, false);
-        d.stakingFactory.createERC1155Pool(address(new Multi1155(treasury)), _ids1(), address(wfnb), 0, 0, "");
+        d.stakingFactory.createERC1155Pool(address(new Multi1155(treasury)), _ids1(), address(wfnb), 10 days, 0, 0, "");
         vm.expectRevert(bytes("pools"));
         this.check(d, p, deployer);
         _check(d, p, deployer, false);
@@ -317,10 +317,10 @@ contract DeployFanbaseTest is Test, DeployFanbase {
     function test_stakingPoolPaysFundingFeeToTreasury() public {
         Multi1155 nft = new Multi1155(user);
         FanbaseERC1155Pool pool = FanbaseERC1155Pool(
-            d.stakingFactory.createERC1155Pool(address(nft), _ids1(), address(wfnb), 0, 0, "Fans")
+            d.stakingFactory.createERC1155Pool(address(nft), _ids1(), address(wfnb), 10 days, 0, 0, "Fans")
         );
         wfnb.approve(address(pool), 1000e18);
-        pool.fund(1000e18, 10 days);
+        pool.fund(1000e18);
         assertEq(wfnb.balanceOf(treasury), 30e18);
 
         vm.startPrank(user);
@@ -328,6 +328,7 @@ contract DeployFanbaseTest is Test, DeployFanbase {
         pool.stake(_ids1(), _ids1());
         vm.warp(block.timestamp + 20 days);
         pool.claim();
+        vm.warp(block.timestamp + 1); // claim restaked the shares in this block
         uint256[] memory ten = new uint256[](1);
         ten[0] = 1;
         pool.unstake(_ids1(), ten);
