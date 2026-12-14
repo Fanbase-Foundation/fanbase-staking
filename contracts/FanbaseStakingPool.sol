@@ -2,7 +2,7 @@
 // Fanbase staking pool: rewards shared by stake and time.
 // Reward math as in Synthetix StakingRewards (MIT,
 // https://github.com/Uniswap/liquidity-staker/blob/master/contracts/StakingRewards.sol, a copy of the
-// Synthetix contract): reward per second, a reward-per-share accumulator scaled by 1e18, the leftover of
+// Synthetix contract): reward per second, a reward-per-share accumulator, the leftover of
 // the current period added to a new funding over the same fixed rewardsDuration, the balance check of
 // notifyRewardAmount.
 // Vesting as in GYSR ERC20FriendlyRewardModule (MIT, https://github.com/gysr-io/core): every stake keeps
@@ -11,7 +11,10 @@
 // a stake cannot be redeemed in the block it was made.
 // Fanbase changes: the owner funds with fund(amount), which pulls the tokens and pays the
 // platform fee set in the factory; unstake never touches the reward token, the reward earned by the
-// unstaked shares is kept until claim.
+// unstaked shares is kept until claim; the reward rate and the accumulator are scaled by 1e30 instead of
+// whole units and 1e18, so rewards with few decimals are not rounded away; the reward of a period is
+// capped and a period is at least a day, because here anyone can be the funder of a pool and an endless
+// reward would overflow the math and lock the stakes.
 pragma solidity 0.8.18;
 
 import "@openzeppelin/contracts/proxy/utils/Initializable.sol";
@@ -25,9 +28,15 @@ abstract contract FanbaseStakingPool is Initializable, ReentrancyGuard {
     using SafeERC20 for IERC20;
 
     uint256 public constant FULL_VESTING = 1e18;
+    uint256 public constant MIN_DURATION = 1 days;
     uint256 public constant MAX_DURATION = 5 * 365 days;
     uint256 public constant MAX_VESTING = 365 days;
     uint256 internal constant FEE_DENOMINATOR = 10000;
+    uint256 public constant REWARD_SCALE = 1e30; // of rewardRate and rewardPerShareStored
+    /// most reward units spread over one period, 5.19e33. The accumulator overflows after 2^256 / REWARD_SCALE
+    /// units handed out: 2.2e13 full periods, or about 44 years of one-day periods at the cap when many
+    /// accounts claim every second, so that the unvested reward is handed out again and again
+    uint256 public constant MAX_REWARD = type(uint112).max;
 
     struct Stake {
         uint256 shares;
@@ -47,9 +56,9 @@ abstract contract FanbaseStakingPool is Initializable, ReentrancyGuard {
     mapping(address => Stake[]) internal stakes;
 
     uint256 public periodFinish;
-    uint256 public rewardRate; // reward per second
+    uint256 public rewardRate; // reward per second, times REWARD_SCALE
     uint256 public lastUpdate;
-    uint256 public rewardPerShareStored; // times 1e18
+    uint256 public rewardPerShareStored; // times REWARD_SCALE
     uint256 public rewardDust; // unvested reward going back to the stakers at the next update
     mapping(address => uint256) public rewards; // reward of unstaked shares, paid by claim
 
@@ -78,7 +87,7 @@ abstract contract FanbaseStakingPool is Initializable, ReentrancyGuard {
     ) internal onlyInitializing {
         require(owner_ != address(0), "FSP: zero owner");
         require(rewardToken_.code.length > 0, "FSP: reward not a contract");
-        require(rewardsDuration_ > 0 && rewardsDuration_ <= MAX_DURATION, "FSP: bad duration");
+        require(rewardsDuration_ >= MIN_DURATION && rewardsDuration_ <= MAX_DURATION, "FSP: bad duration");
         require(vestingStart_ <= FULL_VESTING, "FSP: bad vesting start");
         require(vestingPeriod_ <= MAX_VESTING, "FSP: vesting too long");
         factory = msg.sender;
@@ -104,7 +113,7 @@ abstract contract FanbaseStakingPool is Initializable, ReentrancyGuard {
         }
         return
             rewardPerShareStored +
-            (((lastTimeRewardApplicable() - lastUpdate) * rewardRate + rewardDust) * 1e18) /
+            ((lastTimeRewardApplicable() - lastUpdate) * rewardRate + rewardDust * REWARD_SCALE) /
             totalShares;
     }
 
@@ -178,14 +187,14 @@ abstract contract FanbaseStakingPool is Initializable, ReentrancyGuard {
         uint256 net = rewardToken.balanceOf(address(this)) - before;
         require(net > 0, "FSP: nothing funded");
 
-        if (block.timestamp >= periodFinish) {
-            rewardRate = net / duration;
-        } else {
-            uint256 leftover = (periodFinish - block.timestamp) * rewardRate;
-            rewardRate = (net + leftover) / duration;
-        }
-        // Synthetix: the rate cannot exceed what the pool holds, which also keeps the math from overflowing
-        require(rewardRate <= rewardToken.balanceOf(address(this)) / duration, "FSP: reward too high");
+        // a creator who mints its own reward token must not be able to overflow _update and lock the stakes
+        require(net <= MAX_REWARD, "FSP: reward too large");
+        uint256 total = net * REWARD_SCALE;
+        if (block.timestamp < periodFinish) total += (periodFinish - block.timestamp) * rewardRate;
+        require(total <= MAX_REWARD * REWARD_SCALE, "FSP: reward too large");
+        // Synthetix: the reward of the period cannot exceed what the pool holds
+        require(total / REWARD_SCALE <= rewardToken.balanceOf(address(this)), "FSP: reward too high");
+        rewardRate = total / duration;
 
         lastUpdate = block.timestamp;
         periodFinish = block.timestamp + duration;
@@ -210,7 +219,7 @@ abstract contract FanbaseStakingPool is Initializable, ReentrancyGuard {
     }
 
     function _reward(uint256 n, uint256 tally, uint256 rps) internal pure returns (uint256) {
-        return ((rps - tally) * n) / 1e18;
+        return ((rps - tally) * n) / REWARD_SCALE;
     }
 
     /// @dev takes `n` shares off the stakes of `account`, last in first out as in GYSR;

@@ -85,6 +85,16 @@ contract SafeStandIn {
     }
 }
 
+/// answers like our router but is not our code
+contract FakeRouter {
+    address public immutable factory;
+    address public immutable WETH;
+
+    constructor(address f, address w) {
+        (factory, WETH) = (f, w);
+    }
+}
+
 contract Multi1155 is ERC1155 {
     constructor(address to) ERC1155("") {
         _mint(to, 1, 100, "");
@@ -154,7 +164,7 @@ contract DeployFanbaseTest is Test, DeployFanbase {
 
     // ---------- the run itself ----------
 
-    function test_checkPasses() public view {
+    function test_checkPasses() public {
         this.check(d, p, deployer);
     }
 
@@ -192,11 +202,23 @@ contract DeployFanbaseTest is Test, DeployFanbase {
         safe.setThreshold(2);
     }
 
-    function test_wethMustBeWeth() public {
-        DeployFanbase.Params memory bad = p;
-        bad.weth = address(wfnb); // some other token
-        vm.expectRevert(bytes("WETH is not WETH"));
-        this.deploy(bad, deployer);
+    /// on a real network only its own wrapped native token is accepted, not a token with the same symbol
+    function test_wrappedNativeIsFixedPerNetwork() public {
+        uint256[7] memory chains = [uint256(1), 10, 56, 137, 42161, 43114, 421614];
+        for (uint256 i; i < chains.length; ++i) {
+            vm.chainId(chains[i]);
+            vm.expectRevert(bytes("wrong wrapped native token"));
+            this.deploy(p, deployer); // the WETH of this test
+            address real = _wrappedNative(chains[i]);
+            vm.etch(real, weth.code);
+            DeployFanbase.Params memory good = p;
+            good.weth = real;
+            _checkParams(good, deployer);
+            for (uint256 j; j < i; ++j) assertTrue(real != _wrappedNative(chains[j]));
+        }
+        vm.chainId(424242);
+        vm.expectRevert(bytes("no wrapped native token for this network"));
+        this.deploy(p, deployer);
     }
 
     function test_treasuryCannotBeWeth() public {
@@ -211,6 +233,91 @@ contract DeployFanbaseTest is Test, DeployFanbase {
         wrong.erc1155Pool = d.erc721Pool; // e.g. a wrong template saved
         vm.expectRevert(bytes("templates"));
         this.check(wrong, p, deployer);
+    }
+
+    // ---------- audit 2026-12-14: router code, timelock roles, addresses from receipts ----------
+
+    function test_checkCatchesForeignRouter() public {
+        DeployFanbase.Deployment memory wrong = d;
+        wrong.swapRouter = address(new FakeRouter(d.swapFactory, weth));
+        vm.expectRevert(bytes("code differs: router"));
+        this.check(wrong, p, deployer);
+    }
+
+    function _rolesJson(address[4] memory accounts) internal pure returns (string memory json) {
+        // as forge writes it: an event of another kind, then the roles given by the constructor
+        json = string.concat('{"receipts":[{"logs":[{"topics":["', vm.toString(keccak256("MinDelayChange(uint256,uint256)")), '"]}');
+        for (uint256 i; i < 4; ++i) {
+            json = string.concat(
+                json, ',{"topics":["', vm.toString(keccak256("RoleGranted(bytes32,address,address)")), '","',
+                vm.toString(bytes32(i)), '","', vm.toString(bytes32(uint256(uint160(accounts[i])))), '","', vm.toString(bytes32(0)), '"]}'
+            );
+        }
+        json = string.concat(json, "]}]}");
+    }
+
+    function checkGrantsForTest(string memory json, address timelock, address s) external view {
+        _checkTimelockGrants(json, timelock, s);
+    }
+
+    function test_strangerWithTimelockRoleFound() public {
+        address t = address(d.timelock);
+        this.checkGrantsForTest(_rolesJson([t, address(safe), address(safe), address(safe)]), t, address(safe));
+        for (uint256 i; i < 4; ++i) {
+            address[4] memory a = [t, address(safe), address(safe), address(safe)];
+            a[i] = user;
+            string memory json = _rolesJson(a);
+            vm.expectRevert(bytes("timelock role given to a stranger"));
+            this.checkGrantsForTest(json, t, address(safe));
+        }
+        vm.expectRevert(bytes("no timelock role events"));
+        this.checkGrantsForTest('{"receipts":[{"logs":[]}]}', t, address(safe));
+    }
+
+    function _receiptJson(uint256 i, bool ok) internal pure returns (string memory) {
+        string memory created = i == 7 || i == 8
+            ? "null"
+            : string.concat('"', vm.toString(address(uint160(0x1000 + i))), '"');
+        return string.concat(
+            '{"status":"', ok ? "0x1" : "0x0", '","from":"0x00000000000000000000000000000000000000dE",',
+            '"contractAddress":', created, "}"
+        );
+    }
+
+    function _receiptsJson(uint256 n, uint256 failed) internal pure returns (string memory json) {
+        json = '{"receipts":[';
+        for (uint256 i; i < n; ++i) json = string.concat(json, i == 0 ? "" : ",", _receiptJson(i, i != failed));
+        json = string.concat(json, "]}");
+    }
+
+    function fromReceiptsForTest(string memory json)
+        external
+        view
+        returns (DeployFanbase.Deployment memory, address)
+    {
+        return _fromReceipts(json);
+    }
+
+    function test_addressesComeFromReceipts() public {
+        (DeployFanbase.Deployment memory r, address from) = this.fromReceiptsForTest(_receiptsJson(10, 99));
+        assertEq(from, address(0xdE));
+        assertEq(address(r.timelock), address(0x1000));
+        assertEq(r.erc20Pool, address(0x1001));
+        assertEq(r.erc721Pool, address(0x1002));
+        assertEq(r.erc1155Pool, address(0x1003));
+        assertEq(address(r.stakingFactory), address(0x1004));
+        assertEq(r.nftFactory, address(0x1005));
+        assertEq(r.swapFactory, address(0x1006));
+        assertEq(r.swapRouter, address(0x1009));
+    }
+
+    function test_unfinishedDeploymentRefused() public {
+        vm.expectRevert(bytes("deployment is not complete"));
+        this.fromReceiptsForTest(_receiptsJson(9, 99));
+        vm.expectRevert(bytes("deployment is not complete"));
+        this.fromReceiptsForTest(_receiptsJson(11, 99));
+        vm.expectRevert(bytes("a transaction failed"));
+        this.fromReceiptsForTest(_receiptsJson(10, 8));
     }
 
     function test_verifyStillPassesAfterPoolsExist() public {
