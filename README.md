@@ -26,9 +26,9 @@ Neither the creator of a pool nor the owner of the factory can take stakes or fu
 - The reward for time when nobody is staking stays in the pool.
 - Tokens sent to a pool directly, without `stake` or `fund`, cannot be recovered.
 
-## Deployments
+## Testnet deployments
 
-Arbitrum Sepolia (testnet):
+These contracts are deployed for testing only, on Arbitrum Sepolia. There is no mainnet deployment yet.
 
 | Contract | Address |
 |---|---|
